@@ -44,7 +44,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -157,14 +156,6 @@ class MainActivity : ComponentActivity() {
                                         onToggleDarkMode = { isDarkMode = !isDarkMode },
                                         onSignOut = { authViewModel.signOut(this@MainActivity) }
                                     )
-                                }
-                            }
-                            is AuthUiState.Loading -> {
-                                Box(
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    CircularProgressIndicator()
                                 }
                             }
                             else -> {
@@ -376,7 +367,9 @@ fun CollegeWorkspaceContent(
     val scheduleRepo = remember(college.collegeId) { ScheduleRepository(context, college.collegeId) }
     val quizRepo = remember(college.collegeId) { QuizRepository(context, college.collegeId) }
     val flashcardRepo = remember(college.collegeId) { FlashcardRepository(context, college.collegeId) }
-    val discussionRepo = remember(college.collegeId) { DiscussionRepository(context, college.collegeId) }
+    val discussionRepo = remember(college.collegeId, college.ownerId) {
+        DiscussionRepository(context, college.collegeId, college.ownerId)
+    }
     val aiChatHistoryRepo = remember(college.collegeId) { AiChatHistoryRepository(context, college.collegeId) }
     val aiRepo = remember(college.collegeId) { AiTutorRepository() }
 
@@ -400,11 +393,13 @@ fun CollegeWorkspaceContent(
         )
     }
     val flashcardViewModel = remember(college.collegeId) { FlashcardViewModel(flashcardRepo, aiRepo) }
-    val discussionViewModel = remember(college.collegeId) {
+    val discussionViewModel = remember(college.collegeId, college.ownerId, currentUserId) {
         DiscussionViewModel(
             repository = discussionRepo,
             appContext = context.applicationContext,
-            collegeId = college.collegeId
+            collegeId = college.collegeId,
+            collegeOwnerId = college.ownerId,
+            currentUserId = currentUserId
         )
     }
     val aiTutorViewModel = remember(college.collegeId) { AiTutorViewModel(aiRepo, aiChatHistoryRepo) }
@@ -685,7 +680,8 @@ fun CollegeWorkspaceContent(
                 )
                 4 -> DiscussionScreen(
                     viewModel = discussionViewModel,
-                    currentUserId = currentUserId
+                    currentUserId = currentUserId,
+                    collegeOwnerId = college.ownerId
                 )
                 5 -> AnalyticsDashboardScreen(
                     scheduleViewModel = scheduleViewModel,

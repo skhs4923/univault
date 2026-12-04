@@ -23,14 +23,16 @@ import kotlinx.coroutines.tasks.await
 
 class DiscussionRepository(
     private val db: FirebaseFirestore,
-    private val collegeId: String
+    private val collegeId: String,
+    private val collegeOwnerId: String = ""
 ) {
 
-    constructor(context: Context, collegeId: String) : this(
+    constructor(context: Context, collegeId: String, collegeOwnerId: String = "") : this(
         FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
         ),
-        collegeId
+        collegeId,
+        collegeOwnerId
     )
 
     private val auth = Firebase.auth
@@ -44,6 +46,19 @@ class DiscussionRepository(
         require(collegeId.isNotBlank()) { "A college must be unlocked and selected first." }
         return auth.currentUser?.uid
             ?: throw IllegalStateException("User must be signed in with Google to use discussions.")
+    }
+
+    private suspend fun requireCollegeOwner(): String {
+        val uid = requireUserId()
+        if (collegeOwnerId.isNotBlank() && collegeOwnerId != uid) {
+            throw SecurityException(OWNER_ONLY_CHANNEL_ERROR)
+        }
+        val collegeDoc = db.collection("colleges").document(collegeId).get().await()
+        val authoritativeOwnerId = collegeDoc.getString("ownerId").orEmpty()
+        if (authoritativeOwnerId.isBlank() || authoritativeOwnerId != uid) {
+            throw SecurityException(OWNER_ONLY_CHANNEL_ERROR)
+        }
+        return uid
     }
 
     fun observeMessages(channel: String): Flow<List<DiscussionMessage>> = flow {
@@ -176,48 +191,33 @@ class DiscussionRepository(
     }
 
     suspend fun migrateUserMessagesChannel(oldChannel: String, newChannel: String): Result<Int> {
-        val uid = try {
-            requireUserId()
-        } catch (e: Exception) {
-            return Result.failure(e)
-        }
         val cleanOld = oldChannel.trim()
         val cleanNew = newChannel.trim().take(100)
-        if (cleanOld.isBlank() || cleanNew.isBlank() || cleanOld == cleanNew) {
+        if (isProtectedChannelName(cleanOld) || isProtectedChannelName(cleanNew)) {
+            return Result.failure(IllegalArgumentException(PROTECTED_CHANNEL_ERROR))
+        }
+        if (cleanOld.isBlank() || cleanNew.isBlank() || cleanOld.equals(cleanNew, ignoreCase = true)) {
             return Result.success(0)
         }
 
         val path = "colleges/$collegeId/discussion_messages"
         return try {
+            requireCollegeOwner()
             val snapshot = messagesCollection()
                 .whereEqualTo("channel", cleanOld)
                 .get()
                 .await()
 
-            val ownedDocs = snapshot.documents.filter { it.getString("userId") == uid }
             var migratedCount = 0
-            val fallbackName = (auth.currentUser?.displayName?.trim()?.ifBlank { null } ?: "Student").take(100)
-
-            for (doc in ownedDocs) {
-                val text = doc.getString("text")?.trim().orEmpty().take(MAX_MESSAGE_LENGTH)
-                if (text.isBlank()) continue
-                val userName = doc.getString("userName")?.trim()?.ifBlank { fallbackName }?.take(100) ?: fallbackName
-                val newDocRef = messagesCollection().document()
-                val payload = mapOf(
-                    "userId" to uid,
-                    "collegeId" to collegeId,
-                    "userName" to userName,
-                    "channel" to cleanNew,
-                    "text" to text,
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
-                newDocRef.set(payload).await()
-                doc.reference.delete().await()
+            for (doc in snapshot.documents) {
+                doc.reference.update(mapOf("channel" to cleanNew)).await()
                 migratedCount++
             }
             Result.success(migratedCount)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: SecurityException) {
+            Result.failure(e)
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
@@ -225,30 +225,30 @@ class DiscussionRepository(
     }
 
     suspend fun deleteUserMessagesInChannel(channel: String): Result<Int> {
-        val uid = try {
-            requireUserId()
-        } catch (e: Exception) {
-            return Result.failure(e)
-        }
         val cleanChannel = channel.trim()
+        if (isProtectedChannelName(cleanChannel)) {
+            return Result.failure(IllegalArgumentException(PROTECTED_CHANNEL_ERROR))
+        }
         if (cleanChannel.isBlank()) return Result.success(0)
 
         val path = "colleges/$collegeId/discussion_messages"
         return try {
+            requireCollegeOwner()
             val snapshot = messagesCollection()
                 .whereEqualTo("channel", cleanChannel)
                 .get()
                 .await()
 
-            val ownedDocs = snapshot.documents.filter { it.getString("userId") == uid }
             var deletedCount = 0
-            for (doc in ownedDocs) {
+            for (doc in snapshot.documents) {
                 doc.reference.delete().await()
                 deletedCount++
             }
             Result.success(deletedCount)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: SecurityException) {
+            Result.failure(e)
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
@@ -257,5 +257,15 @@ class DiscussionRepository(
 
     companion object {
         const val MAX_MESSAGE_LENGTH = 5000
+        const val OWNER_ONLY_CHANNEL_ERROR =
+            "Only the college creator/owner can rename or delete custom Discuss channels."
+        const val PROTECTED_CHANNEL_ERROR =
+            "Default Discuss channels (#General, #exam-prep, #notes-exchange) are protected and cannot be renamed or deleted."
+
+        private val PROTECTED_CHANNEL_KEYS = setOf("general", "exam-prep", "notes-exchange")
+
+        fun isProtectedChannelName(channel: String): Boolean {
+            return channel.trim().removePrefix("#").lowercase() in PROTECTED_CHANNEL_KEYS
+        }
     }
 }

@@ -22,8 +22,13 @@ import org.json.JSONArray
 class DiscussionViewModel(
     private val repository: DiscussionRepository,
     appContext: Context? = null,
-    private val collegeId: String = ""
+    private val collegeId: String = "",
+    private val collegeOwnerId: String = "",
+    private val currentUserId: String = ""
 ) : ViewModel() {
+
+    val isCollegeOwner: Boolean
+        get() = canManageCustomChannels(currentUserId, collegeOwnerId)
 
     private val prefs = appContext?.applicationContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val customKey = "custom_channels_${collegeId.ifBlank { "default" }}"
@@ -125,7 +130,11 @@ class DiscussionViewModel(
 
     fun renameCustomChannel(oldChannel: String, rawNewName: String, onSuccess: (String) -> Unit = {}) {
         if (isProtectedChannel(oldChannel)) {
-            _actionMessage.value = "Default channel #$oldChannel cannot be renamed."
+            _actionMessage.value = DiscussionRepository.PROTECTED_CHANNEL_ERROR
+            return
+        }
+        if (!isCollegeOwner) {
+            _actionMessage.value = DiscussionRepository.OWNER_ONLY_CHANNEL_ERROR
             return
         }
         val normalizedNew = normalizeChannelName(rawNewName)
@@ -147,33 +156,32 @@ class DiscussionViewModel(
         viewModelScope.launch {
             _isManagingChannel.value = true
             try {
-                val updatedCustom = _customChannels.value
-                    .filterNot { it.equals(oldChannel, ignoreCase = true) } + normalizedNew
-                val updatedHidden = (_hiddenChannels.value + oldChannel.lowercase()) - normalizedNew.lowercase()
-
-                _customChannels.value = updatedCustom.distinctBy { it.lowercase() }
-                _hiddenChannels.value = updatedHidden
-                saveList(customKey, _customChannels.value)
-                saveList(hiddenKey, updatedHidden.toList())
-
-                if (_selectedChannel.value.equals(oldChannel, ignoreCase = true)) {
-                    _selectedChannel.value = normalizedNew
-                }
-
                 repository.migrateUserMessagesChannel(oldChannel, normalizedNew)
                     .onSuccess { migrated ->
+                        val updatedCustom = _customChannels.value
+                            .filterNot { it.equals(oldChannel, ignoreCase = true) } + normalizedNew
+                        val updatedHidden = (_hiddenChannels.value + oldChannel.lowercase()) - normalizedNew.lowercase()
+
+                        _customChannels.value = updatedCustom.distinctBy { it.lowercase() }
+                        _hiddenChannels.value = updatedHidden
+                        saveList(customKey, _customChannels.value)
+                        saveList(hiddenKey, updatedHidden.toList())
+
+                        if (_selectedChannel.value.equals(oldChannel, ignoreCase = true)) {
+                            _selectedChannel.value = normalizedNew
+                        }
+
                         _actionMessage.value = if (migrated > 0) {
                             val msgWord = if (migrated == 1) "message" else "messages"
                             "Renamed #$oldChannel to #$normalizedNew ($migrated $msgWord moved)."
                         } else {
                             "Renamed #$oldChannel to #$normalizedNew."
                         }
+                        onSuccess(normalizedNew)
                     }
-                    .onFailure {
-                        _actionMessage.value = "Renamed #$oldChannel to #$normalizedNew."
+                    .onFailure { err ->
+                        _actionMessage.value = err.message ?: DiscussionRepository.OWNER_ONLY_CHANNEL_ERROR
                     }
-
-                onSuccess(normalizedNew)
             } finally {
                 _isManagingChannel.value = false
             }
@@ -186,42 +194,48 @@ class DiscussionViewModel(
         onSuccess: () -> Unit = {}
     ) {
         if (isProtectedChannel(channelName)) {
-            _actionMessage.value = "Default channel #$channelName cannot be deleted."
+            _actionMessage.value = DiscussionRepository.PROTECTED_CHANNEL_ERROR
+            return
+        }
+        if (!isCollegeOwner) {
+            _actionMessage.value = DiscussionRepository.OWNER_ONLY_CHANNEL_ERROR
             return
         }
 
         viewModelScope.launch {
             _isManagingChannel.value = true
             try {
-                val updatedCustom = _customChannels.value.filterNot { it.equals(channelName, ignoreCase = true) }
-                val updatedHidden = _hiddenChannels.value + channelName.lowercase()
-
-                _customChannels.value = updatedCustom
-                _hiddenChannels.value = updatedHidden
-                saveList(customKey, updatedCustom)
-                saveList(hiddenKey, updatedHidden.toList())
-
-                if (_selectedChannel.value.equals(channelName, ignoreCase = true)) {
-                    _selectedChannel.value = DEFAULT_PRIMARY_CHANNEL
-                }
-
-                if (deleteMyMessages) {
+                val messageDeletionResult = if (deleteMyMessages) {
                     repository.deleteUserMessagesInChannel(channelName)
-                        .onSuccess { deleted ->
-                            _actionMessage.value = if (deleted > 0) {
-                                val msgWord = if (deleted == 1) "message" else "messages"
-                                "Deleted #$channelName and removed $deleted of your $msgWord."
-                            } else {
-                                "Deleted custom channel #$channelName."
-                            }
-                        }
-                        .onFailure {
-                            _actionMessage.value = "Removed #$channelName from your channel list."
-                        }
                 } else {
-                    _actionMessage.value = "Deleted custom channel #$channelName."
+                    Result.success(0)
                 }
-                onSuccess()
+
+                messageDeletionResult
+                    .onSuccess { deleted ->
+                        val updatedCustom = _customChannels.value.filterNot { it.equals(channelName, ignoreCase = true) }
+                        val updatedHidden = _hiddenChannels.value + channelName.lowercase()
+
+                        _customChannels.value = updatedCustom
+                        _hiddenChannels.value = updatedHidden
+                        saveList(customKey, updatedCustom)
+                        saveList(hiddenKey, updatedHidden.toList())
+
+                        if (_selectedChannel.value.equals(channelName, ignoreCase = true)) {
+                            _selectedChannel.value = DEFAULT_PRIMARY_CHANNEL
+                        }
+
+                        _actionMessage.value = if (deleteMyMessages && deleted > 0) {
+                            val msgWord = if (deleted == 1) "message" else "messages"
+                            "Deleted #$channelName and removed $deleted $msgWord."
+                        } else {
+                            "Deleted custom channel #$channelName."
+                        }
+                        onSuccess()
+                    }
+                    .onFailure { err ->
+                        _actionMessage.value = err.message ?: DiscussionRepository.OWNER_ONLY_CHANNEL_ERROR
+                    }
             } finally {
                 _isManagingChannel.value = false
             }
@@ -314,6 +328,20 @@ class DiscussionViewModel(
         fun isProtectedChannel(channelName: String): Boolean {
             val normalizedKey = channelName.trim().removePrefix("#").lowercase()
             return normalizedKey in PROTECTED_KEYS
+        }
+
+        fun canManageCustomChannels(currentUserId: String, collegeOwnerId: String): Boolean {
+            val cleanUid = currentUserId.trim()
+            val cleanOwnerId = collegeOwnerId.trim()
+            return cleanUid.isNotBlank() && cleanOwnerId.isNotBlank() && cleanUid == cleanOwnerId
+        }
+
+        fun canRenameOrDeleteChannel(
+            channelName: String,
+            currentUserId: String,
+            collegeOwnerId: String
+        ): Boolean {
+            return !isProtectedChannel(channelName) && canManageCustomChannels(currentUserId, collegeOwnerId)
         }
 
         fun normalizeChannelName(raw: String): String {

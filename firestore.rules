@@ -30,6 +30,17 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/users/$(request.auth.uid)/unlocked_colleges/$(collegeId));
     }
 
+    function isCollegeOwner(collegeId) {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/colleges/$(collegeId)) &&
+             get(/databases/$(database)/documents/colleges/$(collegeId)).data.ownerId == request.auth.uid;
+    }
+
+    function isProtectedDiscussChannel(channel) {
+      return channel is string &&
+             channel.lower() in ['general', 'exam-prep', 'notes-exchange'];
+    }
+
     function isValidCollege(data) {
       return data.collegeId is string && isValidId(data.collegeId) &&
              data.collegeName is string && data.collegeName.size() >= 2 && data.collegeName.size() <= 120 &&
@@ -355,18 +366,79 @@ service cloud.firestore {
 
         allow update: if isSignedIn() &&
                          isValidId(messageId) &&
-                         isValidDiscussionMessage(incoming(), collegeId) &&
-                         existing().userId == request.auth.uid &&
-                         incoming().userId == existing().userId &&
-                         incoming().collegeId == existing().collegeId &&
-                         incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['text', 'userName', 'isEdited', 'editedAt']) &&
-                         hasUnlockedCollege(collegeId);
+                         hasUnlockedCollege(collegeId) &&
+                         (
+                           (
+                             isValidDiscussionMessage(incoming(), collegeId) &&
+                             existing().userId == request.auth.uid &&
+                             incoming().userId == existing().userId &&
+                             incoming().collegeId == existing().collegeId &&
+                             incoming().createdAt == existing().createdAt &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['text', 'userName', 'isEdited', 'editedAt'])
+                           ) ||
+                           (
+                             isCollegeOwner(collegeId) &&
+                             !isProtectedDiscussChannel(existing().channel) &&
+                             !isProtectedDiscussChannel(incoming().channel) &&
+                             incoming().channel is string &&
+                             incoming().channel.size() >= 1 &&
+                             incoming().channel.size() <= 100 &&
+                             incoming().userId == existing().userId &&
+                             incoming().collegeId == existing().collegeId &&
+                             incoming().userName == existing().userName &&
+                             incoming().text == existing().text &&
+                             incoming().createdAt == existing().createdAt &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['channel'])
+                           )
+                         );
 
         allow delete: if isSignedIn() &&
                          isValidId(messageId) &&
-                         existing().userId == request.auth.uid &&
-                         hasUnlockedCollege(collegeId);
+                         hasUnlockedCollege(collegeId) &&
+                         (
+                           existing().userId == request.auth.uid ||
+                           (isCollegeOwner(collegeId) && !isProtectedDiscussChannel(existing().channel))
+                         );
+      }
+
+      // 1b-ii. College-Scoped Custom Discuss Channel Metadata (owner-only rename/delete; defaults protected)
+      match /discussion_channels/{channelId} {
+        allow get: if isSignedIn() && isValidId(channelId) && hasUnlockedCollege(collegeId);
+        allow list: if isSignedIn() && hasUnlockedCollege(collegeId);
+
+        allow create: if isSignedIn() &&
+                         isValidId(channelId) &&
+                         hasUnlockedCollege(collegeId) &&
+                         incoming().keys().hasAll(['collegeId', 'name', 'createdBy', 'createdAt']) &&
+                         incoming().keys().hasOnly(['collegeId', 'name', 'createdBy', 'createdAt', 'updatedAt']) &&
+                         incoming().collegeId == collegeId &&
+                         incoming().createdBy == request.auth.uid &&
+                         incoming().name is string &&
+                         incoming().name.size() >= 1 &&
+                         incoming().name.size() <= 100 &&
+                         !isProtectedDiscussChannel(incoming().name) &&
+                         incoming().createdAt is timestamp &&
+                         incoming().createdAt <= request.time &&
+                         (!('updatedAt' in incoming()) || (incoming().updatedAt is timestamp && incoming().updatedAt <= request.time));
+
+        allow update: if isCollegeOwner(collegeId) &&
+                         isValidId(channelId) &&
+                         hasUnlockedCollege(collegeId) &&
+                         !isProtectedDiscussChannel(existing().name) &&
+                         !isProtectedDiscussChannel(incoming().name) &&
+                         incoming().collegeId == existing().collegeId &&
+                         incoming().createdBy == existing().createdBy &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().name is string &&
+                         incoming().name.size() >= 1 &&
+                         incoming().name.size() <= 100 &&
+                         (!('updatedAt' in incoming()) || (incoming().updatedAt is timestamp && incoming().updatedAt <= request.time)) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']);
+
+        allow delete: if isCollegeOwner(collegeId) &&
+                         isValidId(channelId) &&
+                         hasUnlockedCollege(collegeId) &&
+                         !isProtectedDiscussChannel(existing().name);
       }
 
       // 1c. College-Scoped Schedules, Timetable, Exams & Milestones

@@ -1,7 +1,11 @@
 package com.example
 
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.data.model.AiChatSession
 import com.example.data.model.FlashcardItem
+import com.example.data.repository.DiscussionRepository
+import com.example.ui.viewmodel.AuthViewModel
 import com.example.ui.viewmodel.ChatMessage
 import com.example.ui.viewmodel.DiscussionViewModel
 import com.example.ui.viewmodel.FlashcardViewModel
@@ -79,6 +83,11 @@ class WebParityFeaturesTest {
         assertFalse(DiscussionViewModel.isProtectedChannel("cs-301"))
         assertFalse(DiscussionViewModel.isProtectedChannel("study-group"))
 
+        assertTrue(DiscussionRepository.isProtectedChannelName("General"))
+        assertTrue(DiscussionRepository.isProtectedChannelName("#exam-prep"))
+        assertTrue(DiscussionRepository.isProtectedChannelName("notes-exchange"))
+        assertFalse(DiscussionRepository.isProtectedChannelName("cs-301"))
+
         assertEquals("cs-301-lab", DiscussionViewModel.normalizeChannelName("  #cs 301 lab!!  "))
         assertEquals("", DiscussionViewModel.normalizeChannelName("   ###   "))
 
@@ -88,5 +97,55 @@ class WebParityFeaturesTest {
             discoveredChannels = listOf("old-room", "ml-club", "exam-prep")
         )
         assertEquals(listOf("General", "exam-prep", "notes-exchange", "cs-301", "ml-club"), visible)
+    }
+
+    @Test
+    fun discussionChannels_renameAndDeleteRestrictedToCollegeOwnerOnly() {
+        val ownerUid = "owner_alice"
+        val memberUid = "member_bob"
+
+        // Owner capability check
+        assertTrue(DiscussionViewModel.canManageCustomChannels(ownerUid, ownerUid))
+        assertFalse(DiscussionViewModel.canManageCustomChannels(memberUid, ownerUid))
+        assertFalse(DiscussionViewModel.canManageCustomChannels("", ownerUid))
+        assertFalse(DiscussionViewModel.canManageCustomChannels(ownerUid, ""))
+        assertFalse(DiscussionViewModel.canManageCustomChannels("   ", "   "))
+
+        // College owner can rename/delete custom channels, but never protected defaults
+        assertTrue(DiscussionViewModel.canRenameOrDeleteChannel("cs-301", ownerUid, ownerUid))
+        assertTrue(DiscussionViewModel.canRenameOrDeleteChannel("ml-club", ownerUid, ownerUid))
+        assertFalse(DiscussionViewModel.canRenameOrDeleteChannel("General", ownerUid, ownerUid))
+        assertFalse(DiscussionViewModel.canRenameOrDeleteChannel("#general", ownerUid, ownerUid))
+        assertFalse(DiscussionViewModel.canRenameOrDeleteChannel("exam-prep", ownerUid, ownerUid))
+        assertFalse(DiscussionViewModel.canRenameOrDeleteChannel("notes-exchange", ownerUid, ownerUid))
+
+        // Non-owner college member can NEVER rename or delete any channel (custom or default)
+        assertFalse(DiscussionViewModel.canRenameOrDeleteChannel("cs-301", memberUid, ownerUid))
+        assertFalse(DiscussionViewModel.canRenameOrDeleteChannel("ml-club", memberUid, ownerUid))
+        assertFalse(DiscussionViewModel.canRenameOrDeleteChannel("General", memberUid, ownerUid))
+        assertFalse(DiscussionViewModel.canRenameOrDeleteChannel("exam-prep", memberUid, ownerUid))
+        assertFalse(DiscussionViewModel.canRenameOrDeleteChannel("notes-exchange", memberUid, ownerUid))
+    }
+
+    @Test
+    fun authSignInErrorFormatter_surfacesReadableMessagesForExceptions() {
+        val noCredMsg = AuthViewModel.formatSignInError(NoCredentialException("no accounts"))
+        assertTrue(noCredMsg.contains("Google account", ignoreCase = true))
+
+        val providerMsg = AuthViewModel.formatSignInError(GetCredentialProviderConfigurationException("missing provider"))
+        assertTrue(providerMsg.contains("Google Play Services", ignoreCase = true))
+
+        val authMsg = AuthViewModel.formatFirebaseAuthError("ERROR_INVALID_CREDENTIAL", "invalid token")
+        assertTrue(authMsg.contains("SHA-1", ignoreCase = true))
+        assertTrue(authMsg.contains("ERROR_INVALID_CREDENTIAL"))
+
+        val networkAuthMsg = AuthViewModel.formatFirebaseAuthError("ERROR_NETWORK_REQUEST_FAILED", "")
+        assertTrue(networkAuthMsg.contains("Network error", ignoreCase = true))
+
+        val genericMsg = AuthViewModel.formatSignInError(IllegalStateException("Custom failure detail"))
+        assertTrue(genericMsg.contains("Custom failure detail"))
+
+        val blankMsg = AuthViewModel.formatSignInError(RuntimeException(""))
+        assertTrue(blankMsg.contains("RuntimeException"))
     }
 }

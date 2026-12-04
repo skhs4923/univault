@@ -72,7 +72,8 @@ import com.example.ui.viewmodel.DiscussionViewModel
 @Composable
 fun DiscussionScreen(
     viewModel: DiscussionViewModel,
-    currentUserId: String
+    currentUserId: String,
+    collegeOwnerId: String = ""
 ) {
     val selectedChannel by viewModel.selectedChannel.collectAsState()
     val channels by viewModel.channels.collectAsState()
@@ -91,6 +92,11 @@ fun DiscussionScreen(
 
     val listState = rememberLazyListState()
     val isCurrentChannelProtected = DiscussionViewModel.isProtectedChannel(selectedChannel)
+    val canManageCurrentChannel = if (collegeOwnerId.isNotBlank()) {
+        DiscussionViewModel.canRenameOrDeleteChannel(selectedChannel, currentUserId, collegeOwnerId)
+    } else {
+        !isCurrentChannelProtected && viewModel.isCollegeOwner
+    }
 
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
@@ -194,7 +200,7 @@ fun DiscussionScreen(
                         modifier = Modifier.size(18.dp),
                         strokeWidth = 2.dp
                     )
-                } else if (!isCurrentChannelProtected) {
+                } else if (canManageCurrentChannel) {
                     IconButton(
                         onClick = { channelToRename = selectedChannel },
                         modifier = Modifier
@@ -538,117 +544,121 @@ fun DiscussionScreen(
         )
     }
 
-    // Rename Custom Channel Dialog
-    channelToRename?.let { targetChannel ->
-        var newNameInput by remember(targetChannel) { mutableStateOf(targetChannel) }
-        val normalized = DiscussionViewModel.normalizeChannelName(newNameInput)
-        val canRename = normalized.isNotBlank() &&
-            !normalized.equals(targetChannel, ignoreCase = true) &&
-            !DiscussionViewModel.isProtectedChannel(normalized)
+    // Rename Custom Channel Dialog (College/Code Owner only)
+    if (canManageCurrentChannel) {
+        channelToRename?.let { targetChannel ->
+            var newNameInput by remember(targetChannel) { mutableStateOf(targetChannel) }
+            val normalized = DiscussionViewModel.normalizeChannelName(newNameInput)
+            val canRename = normalized.isNotBlank() &&
+                !normalized.equals(targetChannel, ignoreCase = true) &&
+                !DiscussionViewModel.isProtectedChannel(normalized)
 
-        AlertDialog(
-            onDismissRequest = { channelToRename = null },
-            title = { Text("Rename #$targetChannel") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Enter a new name for this custom channel. Your own messages in #$targetChannel will be moved automatically.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedTextField(
-                        value = newNameInput,
-                        onValueChange = { newNameInput = it.take(DiscussionViewModel.MAX_CHANNEL_NAME_LENGTH) },
-                        label = { Text("New Channel Name") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("rename_channel_name_input")
-                    )
-                    if (normalized.isNotBlank()) {
+            AlertDialog(
+                onDismissRequest = { channelToRename = null },
+                title = { Text("Rename #$targetChannel") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "Preview: #$normalized",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
+                            text = "Enter a new name for this custom channel. All messages in #$targetChannel will be moved automatically.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        OutlinedTextField(
+                            value = newNameInput,
+                            onValueChange = { newNameInput = it.take(DiscussionViewModel.MAX_CHANNEL_NAME_LENGTH) },
+                            label = { Text("New Channel Name") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("rename_channel_name_input")
+                        )
+                        if (normalized.isNotBlank()) {
+                            Text(
+                                text = "Preview: #$normalized",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            viewModel.renameCustomChannel(targetChannel, newNameInput) {
+                                channelToRename = null
+                            }
+                        },
+                        enabled = canRename && !isManagingChannel,
+                        modifier = Modifier.testTag("confirm_rename_channel_btn")
+                    ) {
+                        Text("Rename")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { channelToRename = null }) {
+                        Text("Cancel")
                     }
                 }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        viewModel.renameCustomChannel(targetChannel, newNameInput) {
-                            channelToRename = null
-                        }
-                    },
-                    enabled = canRename && !isManagingChannel,
-                    modifier = Modifier.testTag("confirm_rename_channel_btn")
-                ) {
-                    Text("Rename")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { channelToRename = null }) {
-                    Text("Cancel")
-                }
-            }
-        )
+            )
+        }
     }
 
-    // Delete Custom Channel Confirmation Dialog
-    channelToDelete?.let { targetChannel ->
-        var alsoDeleteMyMessages by remember(targetChannel) { mutableStateOf(false) }
+    // Delete Custom Channel Confirmation Dialog (College/Code Owner only)
+    if (canManageCurrentChannel) {
+        channelToDelete?.let { targetChannel ->
+            var alsoDeleteChannelMessages by remember(targetChannel) { mutableStateOf(false) }
 
-        AlertDialog(
-            onDismissRequest = { channelToDelete = null },
-            title = { Text("Delete #$targetChannel?") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Remove #$targetChannel from your workspace channels. Default channels (#General, #exam-prep, #notes-exchange) remain protected.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { alsoDeleteMyMessages = !alsoDeleteMyMessages },
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Checkbox(
-                            checked = alsoDeleteMyMessages,
-                            onCheckedChange = { alsoDeleteMyMessages = it }
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
+            AlertDialog(
+                onDismissRequest = { channelToDelete = null },
+                title = { Text("Delete #$targetChannel?") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            text = "Also delete my messages in #$targetChannel",
-                            style = MaterialTheme.typography.bodySmall
+                            text = "Remove #$targetChannel from this college workspace. Default channels (#General, #exam-prep, #notes-exchange) remain protected.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { alsoDeleteChannelMessages = !alsoDeleteChannelMessages },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = alsoDeleteChannelMessages,
+                                onCheckedChange = { alsoDeleteChannelMessages = it }
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Also permanently delete messages in #$targetChannel",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val toDelete = targetChannel
+                            channelToDelete = null
+                            viewModel.deleteCustomChannel(toDelete, deleteMyMessages = alsoDeleteChannelMessages)
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ),
+                        modifier = Modifier.testTag("confirm_delete_channel_btn")
+                    ) {
+                        Text("Delete Channel")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { channelToDelete = null }) {
+                        Text("Cancel")
                     }
                 }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val toDelete = targetChannel
-                        channelToDelete = null
-                        viewModel.deleteCustomChannel(toDelete, deleteMyMessages = alsoDeleteMyMessages)
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError
-                    ),
-                    modifier = Modifier.testTag("confirm_delete_channel_btn")
-                ) {
-                    Text("Delete Channel")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { channelToDelete = null }) {
-                    Text("Cancel")
-                }
-            }
-        )
+            )
+        }
     }
 
     // Edit Message Dialog

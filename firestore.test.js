@@ -674,4 +674,168 @@ test("App update config: signed-in users can get latest_release; unauth, list, a
   await assertFails(aliceDb.collection("app_config").doc("latest_release").delete());
 });
 
+test("Custom Discuss channels: only college owner can rename/delete custom channels; default channels protected; normal messaging intact", async () => {
+  const aliceDb = await setupCollegeForUser(ALICE_UID, "col_mit", "MIT Campus", "MIT2026");
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 5000);
+
+  // Bob unlocks col_mit
+  await assertSucceeds(
+    bobDb.collection("users").doc(BOB_UID).collection("unlocked_colleges").doc("col_mit").set({
+      userId: BOB_UID,
+      collegeId: "col_mit",
+      collegeName: "MIT Campus",
+      accessCode: "MIT2026",
+      ownerId: ALICE_UID,
+      unlockedAt: created,
+    })
+  );
+
+  // Both Alice (owner) and Bob (member) can post in custom and default channels
+  await assertSucceeds(
+    aliceDb.collection("colleges").doc("col_mit").collection("discussion_messages").doc("msg_alice_custom").set({
+      userId: ALICE_UID,
+      collegeId: "col_mit",
+      userName: "Alice",
+      channel: "cs-301",
+      text: "Welcome to CS 301!",
+      createdAt: created,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("colleges").doc("col_mit").collection("discussion_messages").doc("msg_bob_custom").set({
+      userId: BOB_UID,
+      collegeId: "col_mit",
+      userName: "Bob",
+      channel: "cs-301",
+      text: "Thanks Alice!",
+      createdAt: created,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("colleges").doc("col_mit").collection("discussion_messages").doc("msg_bob_general").set({
+      userId: BOB_UID,
+      collegeId: "col_mit",
+      userName: "Bob",
+      channel: "General",
+      text: "Hello General!",
+      createdAt: created,
+    })
+  );
+
+  // Normal member messaging: Bob can still edit his own message text
+  await assertSucceeds(
+    bobDb.collection("colleges").doc("col_mit").collection("discussion_messages").doc("msg_bob_custom").update({
+      text: "Thanks Alice! Updated.",
+      isEdited: true,
+      editedAt: new Date(Date.now() - 2000),
+    })
+  );
+
+  // Non-owner (Bob) CANNOT rename channel on ANY message (even his own!)
+  await assertFails(
+    bobDb.collection("colleges").doc("col_mit").collection("discussion_messages").doc("msg_bob_custom").update({
+      channel: "cs-301-hijack",
+    })
+  );
+  await assertFails(
+    bobDb.collection("colleges").doc("col_mit").collection("discussion_messages").doc("msg_alice_custom").update({
+      channel: "cs-301-hijack",
+    })
+  );
+
+  // College owner (Alice) CAN rename custom channel on both her own and Bob's messages
+  await assertSucceeds(
+    aliceDb.collection("colleges").doc("col_mit").collection("discussion_messages").doc("msg_alice_custom").update({
+      channel: "cs-301-advanced",
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("colleges").doc("col_mit").collection("discussion_messages").doc("msg_bob_custom").update({
+      channel: "cs-301-advanced",
+    })
+  );
+
+  // Owner CANNOT tamper with Bob's message text while renaming channel
+  await assertFails(
+    aliceDb.collection("colleges").doc("col_mit").collection("discussion_messages").doc("msg_bob_custom").update({
+      channel: "cs-301-v2",
+      text: "Tampered text",
+    })
+  );
+
+  // Protected defaults: even owner CANNOT rename messages out of or into default channels, or delete Bob's General message
+  await assertFails(
+    aliceDb.collection("colleges").doc("col_mit").collection("discussion_messages").doc("msg_bob_general").update({
+      channel: "archived-general",
+    })
+  );
+  await assertFails(
+    aliceDb.collection("colleges").doc("col_mit").collection("discussion_messages").doc("msg_bob_custom").update({
+      channel: "exam-prep",
+    })
+  );
+  await assertFails(
+    aliceDb.collection("colleges").doc("col_mit").collection("discussion_messages").doc("msg_bob_general").delete()
+  );
+
+  // Owner CAN delete messages inside a custom channel when deleting that channel; non-owner cannot delete others' messages
+  await assertFails(
+    bobDb.collection("colleges").doc("col_mit").collection("discussion_messages").doc("msg_alice_custom").delete()
+  );
+  await assertSucceeds(
+    aliceDb.collection("colleges").doc("col_mit").collection("discussion_messages").doc("msg_bob_custom").delete()
+  );
+  await assertSucceeds(
+    aliceDb.collection("colleges").doc("col_mit").collection("discussion_messages").doc("msg_alice_custom").delete()
+  );
+
+  // discussion_channels metadata collection: unlocked member can create custom channel, but ONLY owner can rename/delete
+  await assertSucceeds(
+    bobDb.collection("colleges").doc("col_mit").collection("discussion_channels").doc("chan_ml").set({
+      collegeId: "col_mit",
+      name: "ml-club",
+      createdBy: BOB_UID,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  // Creating a protected default channel doc is forbidden
+  await assertFails(
+    aliceDb.collection("colleges").doc("col_mit").collection("discussion_channels").doc("chan_gen").set({
+      collegeId: "col_mit",
+      name: "notes-exchange",
+      createdBy: ALICE_UID,
+      createdAt: created,
+    })
+  );
+  // Bob (even though he created it!) CANNOT rename or delete custom channel metadata
+  await assertFails(
+    bobDb.collection("colleges").doc("col_mit").collection("discussion_channels").doc("chan_ml").update({
+      name: "ml-club-2",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    bobDb.collection("colleges").doc("col_mit").collection("discussion_channels").doc("chan_ml").delete()
+  );
+  // Alice (college owner) CAN rename (to non-protected name) and delete custom channel metadata
+  await assertFails(
+    aliceDb.collection("colleges").doc("col_mit").collection("discussion_channels").doc("chan_ml").update({
+      name: "General",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("colleges").doc("col_mit").collection("discussion_channels").doc("chan_ml").update({
+      name: "deep-learning-club",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("colleges").doc("col_mit").collection("discussion_channels").doc("chan_ml").delete()
+  );
+});
+
+
 
