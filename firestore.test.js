@@ -837,5 +837,176 @@ test("Custom Discuss channels: only college owner can rename/delete custom chann
   );
 });
 
+test("Quiz visibility: PUBLIC quizzes visible to unlocked college members; PRIVATE quizzes readable/modifiable only by creator", async () => {
+  const aliceDb = await setupCollegeForUser(ALICE_UID, "col_mit", "MIT Campus", "MIT2026");
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 5000);
+
+  // Alice creates a PUBLIC quiz, a PRIVATE quiz, and a legacy quiz (without visibility field)
+  await assertSucceeds(
+    aliceDb.collection("colleges").doc("col_mit").collection("quizzes").doc("quiz_public").set({
+      userId: ALICE_UID,
+      createdBy: ALICE_UID,
+      authorId: ALICE_UID,
+      collegeId: "col_mit",
+      title: "Algorithms Public Mock",
+      subject: "Computer Science",
+      courseCode: "CS201",
+      visibility: "PUBLIC",
+      positiveMarks: 4,
+      negativeMarks: 1.0,
+      durationMinutes: 20,
+      questionsCount: 1,
+      questionsJson: "[]",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("colleges").doc("col_mit").collection("quizzes").doc("quiz_private").set({
+      userId: ALICE_UID,
+      createdBy: ALICE_UID,
+      authorId: ALICE_UID,
+      collegeId: "col_mit",
+      title: "Personal Revision Only",
+      subject: "Operating Systems",
+      courseCode: "CS301",
+      visibility: "PRIVATE",
+      positiveMarks: 4,
+      negativeMarks: 0.0,
+      durationMinutes: 10,
+      questionsCount: 1,
+      questionsJson: "[]",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("colleges").doc("col_mit").collection("quizzes").doc("quiz_legacy").set({
+      userId: ALICE_UID,
+      collegeId: "col_mit",
+      title: "Legacy Quiz Without Visibility",
+      subject: "Databases",
+      courseCode: "CS305",
+      questionsJson: "[]",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Invalid visibility or forged createdBy must be rejected
+  await assertFails(
+    aliceDb.collection("colleges").doc("col_mit").collection("quizzes").doc("quiz_bad_vis").set({
+      userId: ALICE_UID,
+      createdBy: ALICE_UID,
+      authorId: ALICE_UID,
+      collegeId: "col_mit",
+      title: "Invalid Vis",
+      subject: "CS",
+      visibility: "EVERYONE",
+      questionsJson: "[]",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("colleges").doc("col_mit").collection("quizzes").doc("quiz_spoof").set({
+      userId: ALICE_UID,
+      createdBy: BOB_UID,
+      authorId: ALICE_UID,
+      collegeId: "col_mit",
+      title: "Spoof Creator",
+      subject: "CS",
+      visibility: "PRIVATE",
+      questionsJson: "[]",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Before unlocking col_mit, Bob cannot read any quiz (even PUBLIC)
+  await assertFails(
+    bobDb.collection("colleges").doc("col_mit").collection("quizzes").doc("quiz_public").get()
+  );
+
+  // Bob unlocks col_mit
+  await assertSucceeds(
+    bobDb.collection("users").doc(BOB_UID).collection("unlocked_colleges").doc("col_mit").set({
+      userId: BOB_UID,
+      collegeId: "col_mit",
+      collegeName: "MIT Campus",
+      accessCode: "MIT2026",
+      ownerId: ALICE_UID,
+      unlockedAt: created,
+    })
+  );
+
+  // Unlocked Bob CAN get PUBLIC and legacy quizzes, and CAN list PUBLIC quizzes
+  await assertSucceeds(
+    bobDb.collection("colleges").doc("col_mit").collection("quizzes").doc("quiz_public").get()
+  );
+  await assertSucceeds(
+    bobDb.collection("colleges").doc("col_mit").collection("quizzes").doc("quiz_legacy").get()
+  );
+  await assertSucceeds(
+    bobDb.collection("colleges").doc("col_mit").collection("quizzes").where("visibility", "==", "PUBLIC").get()
+  );
+
+  // Unlocked Bob CANNOT read Alice's PRIVATE quiz, list PRIVATE/Alice's quizzes, or run unfiltered list
+  await assertFails(
+    bobDb.collection("colleges").doc("col_mit").collection("quizzes").doc("quiz_private").get()
+  );
+  await assertFails(
+    bobDb.collection("colleges").doc("col_mit").collection("quizzes").where("visibility", "==", "PRIVATE").get()
+  );
+  await assertFails(
+    bobDb.collection("colleges").doc("col_mit").collection("quizzes").where("createdBy", "==", ALICE_UID).get()
+  );
+  await assertFails(
+    bobDb.collection("colleges").doc("col_mit").collection("quizzes").get()
+  );
+
+  // Unlocked Bob CANNOT update or delete Alice's PUBLIC or PRIVATE quizzes
+  await assertFails(
+    bobDb.collection("colleges").doc("col_mit").collection("quizzes").doc("quiz_public").update({
+      title: "Hijacked Public Quiz",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    bobDb.collection("colleges").doc("col_mit").collection("quizzes").doc("quiz_private").update({
+      visibility: "PUBLIC",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    bobDb.collection("colleges").doc("col_mit").collection("quizzes").doc("quiz_private").delete()
+  );
+
+  // Creator Alice CAN read, list by createdBy/userId, update visibility, and delete her PRIVATE quiz
+  await assertSucceeds(
+    aliceDb.collection("colleges").doc("col_mit").collection("quizzes").doc("quiz_private").get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("colleges").doc("col_mit").collection("quizzes").where("createdBy", "==", ALICE_UID).get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("colleges").doc("col_mit").collection("quizzes").where("userId", "==", ALICE_UID).get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("colleges").doc("col_mit").collection("quizzes").doc("quiz_private").update({
+      title: "Personal Revision Updated",
+      visibility: "PUBLIC",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("colleges").doc("col_mit").collection("quizzes").doc("quiz_private").delete()
+  );
+});
+
+
 
 

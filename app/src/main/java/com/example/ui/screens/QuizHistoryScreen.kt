@@ -620,29 +620,35 @@ private fun GeneratedQuizHistoryCard(
                 verticalAlignment = Alignment.Top
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = if (hasAttempts) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.tertiaryContainer
-                        }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = if (hasAttempts) {
-                                "GENERATED • ${entry.attemptsCount} ${if (entry.attemptsCount == 1) "ATTEMPT" else "ATTEMPTS"}"
-                            } else {
-                                "GENERATED • NOT TAKEN YET"
-                            },
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
                             color = if (hasAttempts) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
+                                MaterialTheme.colorScheme.primaryContainer
                             } else {
-                                MaterialTheme.colorScheme.onTertiaryContainer
-                            },
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                        )
+                                MaterialTheme.colorScheme.tertiaryContainer
+                            }
+                        ) {
+                            Text(
+                                text = if (hasAttempts) {
+                                    "GENERATED • ${entry.attemptsCount} ${if (entry.attemptsCount == 1) "ATTEMPT" else "ATTEMPTS"}"
+                                } else {
+                                    "GENERATED • NOT TAKEN YET"
+                                },
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (hasAttempts) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onTertiaryContainer
+                                },
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                        QuizVisibilityBadge(visibility = quiz.normalizedVisibility)
                     }
 
                     Spacer(modifier = Modifier.height(6.dp))

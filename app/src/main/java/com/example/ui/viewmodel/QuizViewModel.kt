@@ -241,17 +241,20 @@ class QuizViewModel(
         positiveMarks: Int,
         negativeMarks: Double,
         durationMinutes: Int,
-        questions: List<QuizQuestion>
+        questions: List<QuizQuestion>,
+        visibility: String = Quiz.VISIBILITY_PUBLIC
     ) {
         viewModelScope.launch {
             try {
                 val safeTitle = title.trim().ifBlank { "Custom Practice Test" }.take(200)
                 val safeSubject = subject.trim().ifBlank { "General Studies" }.take(100)
                 val safeCode = courseCode.trim().uppercase().ifBlank { "GEN" }.take(50)
+                val safeVisibility = Quiz.normalizeVisibility(visibility)
                 val quiz = Quiz(
                     title = safeTitle,
                     subject = safeSubject,
                     courseCode = safeCode,
+                    visibility = safeVisibility,
                     positiveMarks = positiveMarks.coerceAtLeast(1),
                     negativeMarks = negativeMarks.coerceAtLeast(0.0),
                     durationMinutes = durationMinutes.coerceAtLeast(1),
@@ -259,7 +262,8 @@ class QuizViewModel(
                     questionsJson = QuizQuestion.serializeList(questions)
                 )
                 quizRepository.createQuiz(quiz)
-                _statusMessage.value = "Created test \"$safeTitle\" with custom marking scheme."
+                val visLabel = if (safeVisibility == Quiz.VISIBILITY_PRIVATE) "Only You" else "Public"
+                _statusMessage.value = "Created test \"$safeTitle\" ($visLabel) with custom marking scheme."
             } catch (e: Exception) {
                 _statusMessage.value = "Failed to create quiz: ${e.localizedMessage}"
             }
@@ -275,7 +279,8 @@ class QuizViewModel(
         count: Int = 5,
         difficulty: String = "Exam-Level",
         sourceMaterials: List<StudyMaterial> = emptyList(),
-        startImmediately: Boolean = false
+        startImmediately: Boolean = false,
+        visibility: String = Quiz.VISIBILITY_PUBLIC
     ) {
         if (_isGenerating.value) return
         viewModelScope.launch {
@@ -289,6 +294,7 @@ class QuizViewModel(
                     sourceMaterials.firstOrNull { it.courseCode.isNotBlank() }?.courseCode?.uppercase() ?: "QUIZ"
                 }.take(50)
                 val safeTopic = topic.trim().ifBlank { "Comprehensive Vault Materials Review" }
+                val safeVisibility = Quiz.normalizeVisibility(visibility)
 
                 val vaultContext = VaultMaterialAnalyzer.buildVaultQuizContext(
                     context = appContext,
@@ -312,6 +318,7 @@ class QuizViewModel(
                     title = safeQuizTitle,
                     subject = safeSubject,
                     courseCode = safeCode,
+                    visibility = safeVisibility,
                     positiveMarks = positiveMarks.coerceAtLeast(1),
                     negativeMarks = negativeMarks.coerceAtLeast(0.0),
                     durationMinutes = (generatedQuestions.size * 3).coerceAtLeast(5),

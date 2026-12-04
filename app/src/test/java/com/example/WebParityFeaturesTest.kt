@@ -4,6 +4,7 @@ import androidx.credentials.exceptions.GetCredentialProviderConfigurationExcepti
 import androidx.credentials.exceptions.NoCredentialException
 import com.example.data.model.AiChatSession
 import com.example.data.model.FlashcardItem
+import com.example.data.model.Quiz
 import com.example.data.repository.DiscussionRepository
 import com.example.ui.viewmodel.AuthViewModel
 import com.example.ui.viewmodel.ChatMessage
@@ -147,5 +148,63 @@ class WebParityFeaturesTest {
 
         val blankMsg = AuthViewModel.formatSignInError(RuntimeException(""))
         assertTrue(blankMsg.contains("RuntimeException"))
+    }
+
+    @Test
+    fun quizVisibility_filtersPrivateToCreatorAndShowsPublicAndLegacyToMembers() {
+        assertEquals(Quiz.VISIBILITY_PUBLIC, Quiz.normalizeVisibility(null))
+        assertEquals(Quiz.VISIBILITY_PUBLIC, Quiz.normalizeVisibility(""))
+        assertEquals(Quiz.VISIBILITY_PUBLIC, Quiz.normalizeVisibility("PUBLIC"))
+        assertEquals(Quiz.VISIBILITY_PUBLIC, Quiz.normalizeVisibility("unknown"))
+        assertEquals(Quiz.VISIBILITY_PRIVATE, Quiz.normalizeVisibility("PRIVATE"))
+        assertEquals(Quiz.VISIBILITY_PRIVATE, Quiz.normalizeVisibility("  private "))
+
+        val alicePublic = Quiz(
+            id = "q_pub",
+            userId = "alice",
+            createdBy = "alice",
+            authorId = "alice",
+            title = "Public Algorithms",
+            visibility = Quiz.VISIBILITY_PUBLIC
+        )
+        val alicePrivate = Quiz(
+            id = "q_priv",
+            userId = "alice",
+            createdBy = "alice",
+            authorId = "alice",
+            title = "Alice Private Notes Quiz",
+            visibility = Quiz.VISIBILITY_PRIVATE
+        )
+        val legacyNoVisibility = Quiz(
+            id = "q_legacy",
+            userId = "alice",
+            title = "Legacy College Quiz",
+            visibility = ""
+        )
+        val bobPrivateByAuthorId = Quiz(
+            id = "q_bob_priv",
+            authorId = "bob",
+            title = "Bob Private Quiz",
+            visibility = Quiz.VISIBILITY_PRIVATE
+        )
+
+        val allQuizzes = listOf(alicePublic, alicePrivate, legacyNoVisibility, bobPrivateByAuthorId)
+
+        // Alice sees her own PUBLIC, her own PRIVATE, and legacy quizzes — NOT Bob's PRIVATE quiz
+        val aliceVisibleIds = Quiz.filterVisibleQuizzes(allQuizzes, "alice").map { it.id }
+        assertEquals(listOf("q_pub", "q_priv", "q_legacy"), aliceVisibleIds)
+
+        // Bob sees Alice's PUBLIC, legacy quiz, and his own PRIVATE quiz — NOT Alice's PRIVATE quiz
+        val bobVisibleIds = Quiz.filterVisibleQuizzes(allQuizzes, "bob").map { it.id }
+        assertEquals(listOf("q_pub", "q_legacy", "q_bob_priv"), bobVisibleIds)
+
+        // Another unlocked peer (Charlie) sees only PUBLIC and legacy quizzes
+        val charlieVisibleIds = Quiz.filterVisibleQuizzes(allQuizzes, "charlie").map { it.id }
+        assertEquals(listOf("q_pub", "q_legacy"), charlieVisibleIds)
+
+        // Blank UID cannot see any PRIVATE quiz
+        assertFalse(Quiz.isVisibleToUser(alicePrivate, ""))
+        assertTrue(Quiz.isVisibleToUser(alicePublic, "charlie"))
+        assertTrue(Quiz.isVisibleToUser(legacyNoVisibility, "charlie"))
     }
 }

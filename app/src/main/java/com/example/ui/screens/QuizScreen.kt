@@ -30,7 +30,9 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.AlertDialog
@@ -440,6 +442,13 @@ fun QuizScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        QuizVisibilityBadge(visibility = quiz.normalizedVisibility)
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
                                     Text(quiz.title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
                                     Text(
                                         "${quiz.subject} • ${quiz.courseCode}",
@@ -563,7 +572,7 @@ fun QuizScreen(
             weakTopics = perfMetrics.weakTopicList,
             isGenerating = isGenerating,
             onDismiss = { showAiGenDialog = false },
-            onConfirm = { subject, courseCode, topic, pos, neg, count, difficulty, selectedMaterials, startImmediately ->
+            onConfirm = { subject, courseCode, topic, pos, neg, count, difficulty, selectedMaterials, startImmediately, visibility ->
                 quizViewModel.generateAiPracticeQuiz(
                     subject = subject,
                     courseCode = courseCode,
@@ -573,7 +582,8 @@ fun QuizScreen(
                     count = count,
                     difficulty = difficulty,
                     sourceMaterials = selectedMaterials,
-                    startImmediately = startImmediately
+                    startImmediately = startImmediately,
+                    visibility = visibility
                 )
                 showAiGenDialog = false
             }
@@ -584,8 +594,8 @@ fun QuizScreen(
     if (showCreateDialog) {
         CreateCustomQuizDialog(
             onDismiss = { showCreateDialog = false },
-            onConfirm = { title, subject, code, pos, neg, duration, questions ->
-                quizViewModel.createCustomQuiz(title, subject, code, pos, neg, duration, questions)
+            onConfirm = { title, subject, code, pos, neg, duration, questions, visibility ->
+                quizViewModel.createCustomQuiz(title, subject, code, pos, neg, duration, questions, visibility)
                 showCreateDialog = false
             }
         )
@@ -860,7 +870,8 @@ fun CreateCustomQuizDialog(
         positiveMarks: Int,
         negativeMarks: Double,
         durationMinutes: Int,
-        questions: List<QuizQuestion>
+        questions: List<QuizQuestion>,
+        visibility: String
     ) -> Unit
 ) {
     var title by remember { mutableStateOf("") }
@@ -869,6 +880,7 @@ fun CreateCustomQuizDialog(
     var positiveMarks by remember { mutableStateOf("4") }
     var negativeMarks by remember { mutableStateOf("1.0") }
     var durationMinutes by remember { mutableStateOf("20") }
+    var visibility by remember { mutableStateOf(Quiz.VISIBILITY_PUBLIC) }
 
     // Sample default questions builder for fast test creation
     var q1Text by remember { mutableStateOf("What is the worst-case time complexity of QuickSort?") }
@@ -897,6 +909,12 @@ fun CreateCustomQuizDialog(
                     OutlinedTextField(value = durationMinutes, onValueChange = { durationMinutes = it }, label = { Text("Minutes") }, modifier = Modifier.weight(1f))
                 }
 
+                QuizVisibilitySelector(
+                    selectedVisibility = visibility,
+                    onSelectVisibility = { visibility = it },
+                    tagPrefix = "manual_quiz"
+                )
+
                 Spacer(modifier = Modifier.height(4.dp))
                 Text("Sample Question Setup:", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
                 OutlinedTextField(value = q1Text, onValueChange = { q1Text = it }, label = { Text("Question 1") }, modifier = Modifier.fillMaxWidth())
@@ -922,9 +940,10 @@ fun CreateCustomQuizDialog(
                             topic = "Sorting Algorithms"
                         )
                     )
-                    onConfirm(title, subject, courseCode, pos, neg, dur, questions)
+                    onConfirm(title, subject, courseCode, pos, neg, dur, questions, visibility)
                 },
-                enabled = title.isNotBlank() && q1Text.isNotBlank()
+                enabled = title.isNotBlank() && q1Text.isNotBlank(),
+                modifier = Modifier.testTag("confirm_create_manual_quiz_btn")
             ) {
                 Text("Save Test")
             }
@@ -951,7 +970,8 @@ fun AiQuizGeneratorDialog(
         count: Int,
         difficulty: String,
         selectedMaterials: List<StudyMaterial>,
-        startImmediately: Boolean
+        startImmediately: Boolean,
+        visibility: String
     ) -> Unit
 ) {
     val defaultSubject = remember(availableMaterials) {
@@ -984,6 +1004,7 @@ fun AiQuizGeneratorDialog(
     var positiveMarks by remember { mutableStateOf("4") }
     var negativeMarks by remember { mutableStateOf("1.0") }
     var startImmediately by remember { mutableStateOf(true) }
+    var visibility by remember { mutableStateOf(Quiz.VISIBILITY_PUBLIC) }
 
     val notesCount = remember(availableMaterials) {
         availableMaterials.count { it.type != "QUESTION_BANK" && it.type != "QUESTION_PAPER" }
@@ -1267,6 +1288,12 @@ fun AiQuizGeneratorDialog(
                     )
                 }
 
+                QuizVisibilitySelector(
+                    selectedVisibility = visibility,
+                    onSelectVisibility = { visibility = it },
+                    tagPrefix = "ai_quiz"
+                )
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1303,7 +1330,8 @@ fun AiQuizGeneratorDialog(
                         questionCount,
                         difficulty,
                         chosenMaterials,
-                        startImmediately
+                        startImmediately,
+                        visibility
                     )
                 },
                 enabled = topic.isNotBlank() && !isGenerating,
@@ -1318,4 +1346,110 @@ fun AiQuizGeneratorDialog(
             TextButton(onClick = onDismiss, enabled = !isGenerating) { Text("Cancel") }
         }
     )
+}
+
+@Composable
+fun QuizVisibilityBadge(
+    visibility: String,
+    modifier: Modifier = Modifier
+) {
+    val isPrivate = Quiz.normalizeVisibility(visibility) == Quiz.VISIBILITY_PRIVATE
+    val containerColor = if (isPrivate) {
+        MaterialTheme.colorScheme.tertiaryContainer
+    } else {
+        MaterialTheme.colorScheme.primaryContainer
+    }
+    val contentColor = if (isPrivate) {
+        MaterialTheme.colorScheme.onTertiaryContainer
+    } else {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    }
+    val label = if (isPrivate) "Only You" else "Public"
+    val icon = if (isPrivate) Icons.Default.Lock else Icons.Default.Public
+
+    Surface(
+        modifier = modifier.testTag(if (isPrivate) "quiz_visibility_badge_private" else "quiz_visibility_badge_public"),
+        shape = RoundedCornerShape(8.dp),
+        color = containerColor
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = if (isPrivate) "Private quiz visible only to you" else "Public college quiz",
+                tint = contentColor,
+                modifier = Modifier.size(12.dp)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 10.sp
+                ),
+                color = contentColor
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuizVisibilitySelector(
+    selectedVisibility: String,
+    onSelectVisibility: (String) -> Unit,
+    tagPrefix: String
+) {
+    val normalized = Quiz.normalizeVisibility(selectedVisibility)
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            text = "Visibility",
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = normalized == Quiz.VISIBILITY_PUBLIC,
+                onClick = { onSelectVisibility(Quiz.VISIBILITY_PUBLIC) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Public,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
+                label = { Text("Public", fontSize = 12.sp) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("${tagPrefix}_visibility_public_chip")
+            )
+            FilterChip(
+                selected = normalized == Quiz.VISIBILITY_PRIVATE,
+                onClick = { onSelectVisibility(Quiz.VISIBILITY_PRIVATE) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Lock,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
+                label = { Text("Only You", fontSize = 12.sp) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("${tagPrefix}_visibility_private_chip")
+            )
+        }
+        Text(
+            text = if (normalized == Quiz.VISIBILITY_PRIVATE) {
+                "Only you can see and attempt this quiz."
+            } else {
+                "Visible to all unlocked members in this college workspace."
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
 }

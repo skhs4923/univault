@@ -15,6 +15,7 @@ import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -53,33 +54,56 @@ class QuizRepository(
     fun observeQuizzes(): Flow<List<Quiz>> = flow {
         val uid = requireUserId()
         val path = "colleges/$collegeId/quizzes"
+
+        val ownByUserIdFlow = quizzesCollection()
+            .whereEqualTo("userId", uid)
+            .snapshots()
+            .map { snapshot -> snapshot.toObjects(Quiz::class.java) }
+
+        val ownByCreatedByFlow = quizzesCollection()
+            .whereEqualTo("createdBy", uid)
+            .snapshots()
+            .map { snapshot -> snapshot.toObjects(Quiz::class.java) }
+
+        val publicCollegeFlow = quizzesCollection()
+            .whereEqualTo("visibility", Quiz.VISIBILITY_PUBLIC)
+            .snapshots()
+            .map { snapshot -> snapshot.toObjects(Quiz::class.java) }
+
         emitAll(
-            quizzesCollection()
-                .whereEqualTo("userId", uid)
-                .snapshots()
-                .map { snapshot -> snapshot.toObjects(Quiz::class.java) }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    if (firestoreError != null && auth.currentUser?.uid == uid) {
-                        handleFirestoreError(firestoreError, OperationType.LIST, path)
-                    }
-                    throw error
+            combine(ownByUserIdFlow, ownByCreatedByFlow, publicCollegeFlow) { ownByUser, ownByCreator, publicQuizzes ->
+                val mergedById = LinkedHashMap<String, Quiz>()
+                (ownByUser + ownByCreator + publicQuizzes).forEach { quiz ->
+                    val key = quiz.id.ifBlank { "${quiz.effectiveCreatorId}:${quiz.title}:${quiz.createdAt?.seconds ?: 0L}" }
+                    mergedById[key] = quiz
                 }
+                Quiz.filterVisibleQuizzes(mergedById.values.toList(), uid)
+            }.catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                if (firestoreError != null && auth.currentUser?.uid == uid) {
+                    handleFirestoreError(firestoreError, OperationType.LIST, path)
+                }
+                throw error
+            }
         )
     }
 
     suspend fun createQuiz(quiz: Quiz): String {
         val uid = requireUserId()
         val docRef = quizzesCollection().document()
+        val normalizedVisibility = Quiz.normalizeVisibility(quiz.visibility)
         val payload = mutableMapOf<String, Any?>(
             "userId" to uid,
+            "createdBy" to uid,
+            "authorId" to uid,
             "collegeId" to collegeId,
             "title" to quiz.title.trim(),
             "subject" to quiz.subject.trim(),
             "courseCode" to quiz.courseCode.trim().uppercase(),
+            "visibility" to normalizedVisibility,
             "positiveMarks" to quiz.positiveMarks,
             "negativeMarks" to quiz.negativeMarks,
             "durationMinutes" to quiz.durationMinutes,

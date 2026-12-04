@@ -132,12 +132,23 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isQuizCreator(data) {
+      return ('createdBy' in data && data.createdBy is string)
+        ? data.createdBy == request.auth.uid
+        : (('authorId' in data && data.authorId is string)
+            ? data.authorId == request.auth.uid
+            : (data.userId is string && data.userId == request.auth.uid));
+    }
+
     function isValidQuiz(data, collegeId) {
       return data.userId is string && data.userId == request.auth.uid &&
+             (!('createdBy' in data) || (data.createdBy is string && data.createdBy == request.auth.uid)) &&
+             (!('authorId' in data) || (data.authorId is string && data.authorId == request.auth.uid)) &&
              data.collegeId is string && data.collegeId == collegeId &&
              data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
              data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 100 &&
              (!('courseCode' in data) || (data.courseCode is string && data.courseCode.size() <= 50)) &&
+             (!('visibility' in data) || data.visibility in ['PUBLIC', 'PRIVATE']) &&
              (!('positiveMarks' in data) || data.positiveMarks is int || data.positiveMarks is number) &&
              (!('negativeMarks' in data) || data.negativeMarks is number || data.negativeMarks is int) &&
              (!('durationMinutes' in data) || data.durationMinutes is int) &&
@@ -475,37 +486,56 @@ service cloud.firestore {
                          hasUnlockedCollege(collegeId);
       }
 
-      // 1d. College-Scoped Quizzes
+      // 1d. College-Scoped Quizzes (PUBLIC visible to unlocked college members; PRIVATE visible/modifiable only by creator)
       match /quizzes/{quizId} {
         allow get: if isSignedIn() &&
                       isValidId(quizId) &&
-                      existing().userId == request.auth.uid &&
-                      hasUnlockedCollege(collegeId);
+                      hasUnlockedCollege(collegeId) &&
+                      (
+                        isQuizCreator(existing()) ||
+                        !('visibility' in existing()) ||
+                        existing().visibility != 'PRIVATE'
+                      );
 
         allow list: if isSignedIn() &&
-                       resource.data.userId == request.auth.uid &&
-                       hasUnlockedCollege(collegeId);
+                       hasUnlockedCollege(collegeId) &&
+                       (
+                         resource.data.createdBy == request.auth.uid ||
+                         resource.data.authorId == request.auth.uid ||
+                         resource.data.userId == request.auth.uid ||
+                         resource.data.visibility == 'PUBLIC'
+                       );
 
         allow create: if isSignedIn() &&
                          isValidId(quizId) &&
                          incoming().keys().hasAll(['userId', 'collegeId', 'title', 'subject', 'questionsJson', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'collegeId', 'title', 'subject', 'courseCode', 'positiveMarks', 'negativeMarks', 'durationMinutes', 'questionsCount', 'questionsJson', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'createdBy', 'authorId', 'collegeId', 'title', 'subject',
+                           'courseCode', 'visibility', 'positiveMarks', 'negativeMarks',
+                           'durationMinutes', 'questionsCount', 'questionsJson', 'createdAt', 'updatedAt'
+                         ]) &&
                          isValidQuiz(incoming(), collegeId) &&
                          hasUnlockedCollege(collegeId);
 
         allow update: if isSignedIn() &&
                          isValidId(quizId) &&
                          isValidQuiz(incoming(), collegeId) &&
-                         existing().userId == request.auth.uid &&
+                         isQuizCreator(existing()) &&
                          incoming().userId == existing().userId &&
+                         (!('createdBy' in existing()) || incoming().createdBy == existing().createdBy) &&
+                         (!('authorId' in existing()) || incoming().authorId == existing().authorId) &&
                          incoming().collegeId == existing().collegeId &&
                          incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subject', 'courseCode', 'positiveMarks', 'negativeMarks', 'durationMinutes', 'questionsCount', 'questionsJson', 'updatedAt']) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'createdBy', 'authorId', 'title', 'subject', 'courseCode', 'visibility',
+                           'positiveMarks', 'negativeMarks', 'durationMinutes', 'questionsCount',
+                           'questionsJson', 'updatedAt'
+                         ]) &&
                          hasUnlockedCollege(collegeId);
 
         allow delete: if isSignedIn() &&
                          isValidId(quizId) &&
-                         existing().userId == request.auth.uid &&
+                         isQuizCreator(existing()) &&
                          hasUnlockedCollege(collegeId);
       }
 

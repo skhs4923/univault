@@ -11,10 +11,13 @@ import org.json.JSONObject
 data class Quiz(
     @DocumentId val id: String = "",
     val userId: String = "",
+    val createdBy: String = "",
+    val authorId: String = "",
     val collegeId: String = "",
     val title: String = "",
     val subject: String = "",
     val courseCode: String = "",
+    val visibility: String = VISIBILITY_PUBLIC,
     val positiveMarks: Int = 4,
     val negativeMarks: Double = 1.0,
     val durationMinutes: Int = 20,
@@ -22,7 +25,37 @@ data class Quiz(
     val questionsJson: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    val effectiveCreatorId: String
+        get() = createdBy.ifBlank { authorId }.ifBlank { userId }
+
+    val normalizedVisibility: String
+        get() = normalizeVisibility(visibility)
+
+    val isPrivate: Boolean
+        get() = normalizedVisibility == VISIBILITY_PRIVATE
+
+    companion object {
+        const val VISIBILITY_PUBLIC = "PUBLIC"
+        const val VISIBILITY_PRIVATE = "PRIVATE"
+
+        fun normalizeVisibility(raw: String?): String =
+            if (raw?.trim()?.equals(VISIBILITY_PRIVATE, ignoreCase = true) == true) {
+                VISIBILITY_PRIVATE
+            } else {
+                VISIBILITY_PUBLIC
+            }
+
+        fun isVisibleToUser(quiz: Quiz, currentUserId: String): Boolean {
+            if (quiz.normalizedVisibility != VISIBILITY_PRIVATE) return true
+            val creator = quiz.effectiveCreatorId.trim()
+            return currentUserId.isNotBlank() && creator == currentUserId.trim()
+        }
+
+        fun filterVisibleQuizzes(quizzes: List<Quiz>, currentUserId: String): List<Quiz> =
+            quizzes.filter { isVisibleToUser(it, currentUserId) }
+    }
+}
 
 data class QuizQuestion(
     val id: String = "",
