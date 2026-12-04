@@ -5,6 +5,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -21,6 +24,20 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Generate debug keystore
+        run: |
+          keytool -genkeypair -v -keystore debug.keystore -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=Android Debug,O=Android,C=US"
+
+      - name: Write google-services.json
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
+            echo "GOOGLE_SERVICES_JSON secret is empty!"
+            exit 1
+          fi
+          printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+
       - name: Make gradlew executable
         run: chmod +x gradlew
 
@@ -29,7 +46,7 @@ jobs:
 
       - name: Rename APK with updated date
         run: |
-          APK_DATE=$(date -u +%Y-%m-%d)
+          APK_DATE=$(TZ=Asia/Kolkata date +%Y-%m-%d)
           mkdir -p release-apk
           cp app/build/outputs/apk/debug/app-debug.apk "release-apk/univault-${APK_DATE}.apk"
 
@@ -38,3 +55,11 @@ jobs:
         with:
           name: univault-apk
           path: release-apk/*.apk
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: univault
+          name: UniVault Android APK
+          files: release-apk/*.apk
+          make_latest: true
