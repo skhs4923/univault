@@ -5,10 +5,14 @@ import android.app.AlarmManager
 import android.app.Application
 import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.model.AiChatSession
+import com.example.data.model.AppUpdateUtils
 import com.example.data.model.DiscussionMessage
+import com.example.data.model.ReleaseSourceKind
 import com.example.data.model.FlashcardDeck
 import com.example.data.model.FlashcardItem
 import com.example.data.model.Quiz
@@ -16,6 +20,7 @@ import com.example.data.model.ScheduleItem
 import com.example.data.model.StudyMaterial
 import com.example.data.model.TestResult
 import com.example.data.repository.AiTutorRepository
+import com.example.data.repository.CollegeRepository
 import com.example.notifications.ClassReminderNotificationHelper
 import com.example.notifications.ClassReminderScheduler
 import com.example.ui.viewmodel.ChatMessage
@@ -23,11 +28,18 @@ import com.example.ui.viewmodel.FlashcardViewModel
 import com.example.ui.viewmodel.PerformanceMetrics
 import com.example.ui.viewmodel.ScheduleMetrics
 import com.example.ui.viewmodel.ScheduleViewModel
+import com.example.util.AppCheckProviderSelection
 import com.example.util.DocumentStorageUtil
+import com.example.util.QuizHistoryEntry
+import com.example.util.QuizHistoryFilter
+import com.example.util.QuizHistoryHelper
 import com.example.util.TimetableScheduleHelper
 import com.example.util.VaultMaterialAnalyzer
 import com.example.util.WorkspaceAnalysisSnapshot
 import com.example.util.WorkspaceContextBuilder
+import com.example.util.resolveAppCheckDecision
+import com.example.util.resolveRecaptchaSiteKey
+import com.google.firebase.Timestamp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -616,5 +628,275 @@ class ExampleUnitTest {
         assertEquals("Deadlocks", questions[0].topic)
         assertEquals(3, questions[1].correctIndex)
         assertEquals("OS", questions[1].topic)
+    }
+
+    @Test
+    fun testAppCheckDecisionSelectsRecaptchaForExternalUsersAndDebugForVerifiedIntentToken() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val persistenceKey = "test_app_key"
+        val debugPrefs = context.getSharedPreferences(
+            "com.google.firebase.appcheck.debug.store.$persistenceKey",
+            Context.MODE_PRIVATE
+        )
+        val metaPrefs = context.getSharedPreferences("univault_appcheck_meta", Context.MODE_PRIVATE)
+        debugPrefs.edit().clear().commit()
+        metaPrefs.edit().clear().commit()
+
+        val siteKey = resolveRecaptchaSiteKey(context)
+        assertTrue(!siteKey.isNullOrBlank())
+
+        // 1. Another person installs Debug APK with no intent debug token (even with a stale random UUID)
+        debugPrefs.edit().putString("com.google.firebase.appcheck.debug.DEBUG_SECRET", "stale-random-uuid").commit()
+        val externalUserDecision = resolveAppCheckDecision(
+            context = context,
+            intent = null,
+            isDebugBuild = true,
+            persistenceKey = persistenceKey
+        )
+        assertEquals(AppCheckProviderSelection.RECAPTCHA_PROVIDER, externalUserDecision.provider)
+        assertEquals(siteKey, externalUserDecision.credential)
+
+        // 2. AI Studio emulator launches with registered FIREBASE_APPCHECK_DEBUG_TOKEN extra
+        val emulatorIntent = Intent().putExtra("FIREBASE_APPCHECK_DEBUG_TOKEN", "registered-debug-token-123")
+        val emulatorDecision = resolveAppCheckDecision(
+            context = context,
+            intent = emulatorIntent,
+            isDebugBuild = true,
+            persistenceKey = persistenceKey
+        )
+        assertEquals(AppCheckProviderSelection.DEBUG_PROVIDER, emulatorDecision.provider)
+        assertEquals("registered-debug-token-123", emulatorDecision.credential)
+        assertEquals("registered-debug-token-123", debugPrefs.getString("com.google.firebase.appcheck.debug.DEBUG_SECRET", null))
+
+        // 3. Subsequent launcher reopen on same emulator retains verified debug token
+        val reopenDecision = resolveAppCheckDecision(
+            context = context,
+            intent = null,
+            isDebugBuild = true,
+            persistenceKey = persistenceKey
+        )
+        assertEquals(AppCheckProviderSelection.DEBUG_PROVIDER, reopenDecision.provider)
+        assertEquals("registered-debug-token-123", reopenDecision.credential)
+
+        // 4. Release build always uses reCAPTCHA Enterprise
+        val releaseDecision = resolveAppCheckDecision(
+            context = context,
+            intent = emulatorIntent,
+            isDebugBuild = false,
+            persistenceKey = persistenceKey
+        )
+        assertEquals(AppCheckProviderSelection.RECAPTCHA_PROVIDER, releaseDecision.provider)
+        assertEquals(siteKey, releaseDecision.credential)
+    }
+
+    @Test
+    fun testQuizHistoryHelperUnifiesGeneratedAndCompletedQuizzesWithScoresAndDates() {
+        val t1 = Timestamp(1_763_600_000L, 0) // earlier
+        val t2 = Timestamp(1_763_650_000L, 0) // middle
+        val t3 = Timestamp(1_763_700_000L, 0) // latest
+
+        val q1 = Quiz(
+            id = "q_os",
+            title = "OS Deadlocks Quiz",
+            subject = "Operating Systems",
+            courseCode = "CS301",
+            questionsCount = 5,
+            createdAt = t1
+        )
+        val q2 = Quiz(
+            id = "q_db",
+            title = "SQL Normalization Quiz",
+            subject = "DBMS",
+            courseCode = "CS304",
+            questionsCount = 10,
+            createdAt = t3
+        )
+
+        val r1 = TestResult(
+            id = "r_1",
+            quizId = "q_os",
+            quizTitle = "OS Deadlocks Quiz",
+            subject = "Operating Systems",
+            score = 12.0,
+            totalMarks = 20.0,
+            accuracy = 60.0,
+            weakTopics = "Banker's Algorithm",
+            createdAt = t1
+        )
+        val r2 = TestResult(
+            id = "r_2",
+            quizId = "q_os",
+            quizTitle = "OS Deadlocks Quiz",
+            subject = "Operating Systems",
+            score = 17.5,
+            totalMarks = 20.0,
+            accuracy = 87.5,
+            weakTopics = "",
+            createdAt = t2
+        )
+
+        val overview = QuizHistoryHelper.computeOverview(listOf(q1, q2), listOf(r1, r2))
+        assertEquals(2, overview.generatedCount)
+        assertEquals(2, overview.completedAttemptsCount)
+        assertEquals(87.5, overview.bestAccuracyPct, 0.01)
+
+        // ALL filter: includes both completed attempts + unattempted q2, sorted newest-first (q2 -> r2 -> r1)
+        val allEntries = QuizHistoryHelper.buildEntries(listOf(q1, q2), listOf(r1, r2), QuizHistoryFilter.ALL)
+        assertEquals(3, allEntries.size)
+        assertTrue(allEntries[0] is QuizHistoryEntry.GeneratedQuizItem)
+        assertEquals("q_db", (allEntries[0] as QuizHistoryEntry.GeneratedQuizItem).quiz.id)
+        val latestCompleted = allEntries[1] as QuizHistoryEntry.CompletedAttempt
+        assertEquals("r_2", latestCompleted.result.id)
+        assertEquals(2, latestCompleted.attemptNumber)
+
+        // COMPLETED filter: only completed attempts with newest first
+        val completedOnly = QuizHistoryHelper.buildEntries(listOf(q1, q2), listOf(r1, r2), QuizHistoryFilter.COMPLETED)
+        assertEquals(listOf("r_2", "r_1"), completedOnly.map { (it as QuizHistoryEntry.CompletedAttempt).result.id })
+
+        // GENERATED filter: both generated quizzes with attempt counts & best score attached
+        val generatedOnly = QuizHistoryHelper.buildEntries(listOf(q1, q2), listOf(r1, r2), QuizHistoryFilter.GENERATED)
+        assertEquals(2, generatedOnly.size)
+        val osGen = generatedOnly.first { (it as QuizHistoryEntry.GeneratedQuizItem).quiz.id == "q_os" } as QuizHistoryEntry.GeneratedQuizItem
+        assertEquals(2, osGen.attemptsCount)
+        assertEquals(87.5, osGen.bestAccuracyPct ?: 0.0, 0.01)
+
+        // Search filter matches weak topics & course code
+        val searchWeak = QuizHistoryHelper.buildEntries(listOf(q1, q2), listOf(r1, r2), QuizHistoryFilter.ALL, "banker")
+        assertEquals(1, searchWeak.size)
+        assertEquals("r_1", (searchWeak[0] as QuizHistoryEntry.CompletedAttempt).result.id)
+
+        // Score & date formatting
+        assertEquals("12 / 20", QuizHistoryHelper.formatScorePair(12.0, 20.0))
+        assertEquals("17.5 / 20", QuizHistoryHelper.formatScorePair(17.5, 20.0))
+        assertEquals("Just now", QuizHistoryHelper.formatDateTime(null))
+        assertTrue(QuizHistoryHelper.formatDateTime(t2.toDate().time).contains("•"))
+    }
+
+    @Test
+    fun testAiChatSessionSerializationTitlePreviewAndFiltering() {
+        val messages = listOf(
+            ChatMessage(id = "m1", sender = "user", text = "Explain Banker's Algorithm\nwith a quick example for CS301", timestamp = 1_763_600_000_000L),
+            ChatMessage(id = "m2", sender = "ai", text = "Thinking...", timestamp = 1_763_600_001_000L),
+            ChatMessage(id = "m3", sender = "ai", text = "Banker's Algorithm checks whether granting a resource request leaves the system in a safe state.", timestamp = 1_763_600_002_000L)
+        )
+
+        val serialized = AiChatSession.serializeMessages(messages)
+        val parsed = AiChatSession.parseMessages(serialized)
+        // "Thinking..." placeholder must be excluded
+        assertEquals(2, parsed.size)
+        assertEquals("m1", parsed[0].id)
+        assertEquals("user", parsed[0].sender)
+        assertEquals("m3", parsed[1].id)
+        assertEquals("ai", parsed[1].sender)
+        assertTrue(parsed[1].text.contains("safe state"))
+
+        val derivedTitle = AiChatSession.deriveTitle(parsed)
+        assertEquals("Explain Banker's Algorithm with a quick example for CS301", derivedTitle)
+        assertEquals("Custom Title", AiChatSession.deriveTitle(parsed, existingTitle = "Custom Title"))
+        assertEquals(AiChatSession.DEFAULT_TITLE, AiChatSession.deriveTitle(emptyList()))
+
+        val preview = AiChatSession.derivePreview(parsed)
+        assertTrue(preview.startsWith("AI: Banker's Algorithm"))
+        assertTrue(preview.length <= AiChatSession.MAX_PREVIEW_LENGTH)
+
+        val sessions = listOf(
+            AiChatSession(id = "s1", title = derivedTitle, lastMessagePreview = preview, messagesJson = serialized, messageCount = 2),
+            AiChatSession(id = "s2", title = "SQL Normalization Guide", lastMessagePreview = "AI: 3NF eliminates transitive dependencies.", messagesJson = "[]", messageCount = 4)
+        )
+        assertEquals(2, AiChatSession.filterSessions(sessions, "").size)
+        assertEquals(listOf("s1"), AiChatSession.filterSessions(sessions, "banker").map { it.id })
+        assertEquals(listOf("s2"), AiChatSession.filterSessions(sessions, "transitive").map { it.id })
+        assertTrue(AiChatSession.filterSessions(sessions, "nonexistent_topic_xyz").isEmpty())
+    }
+
+    @Test
+    fun testCollegeAccessCodeValidationAndSuggestedCodeAndDiscussionEditDefaults() {
+        assertEquals("MIT2027", CollegeRepository.normalizeAccessCode("  mit 2027 "))
+        assertTrue(CollegeRepository.isValidCodeFormat("MIT_2027-A"))
+        assertFalse(CollegeRepository.isValidCodeFormat("AB"))
+        assertFalse(CollegeRepository.isValidCodeFormat("BAD CODE!"))
+
+        val suggested = CollegeRepository.generateSuggestedAccessCode("National Institute", suffixNumber = 4821)
+        assertEquals("NATI4821", suggested)
+        assertTrue(CollegeRepository.isValidCodeFormat(suggested))
+
+        val fallbackSuggested = CollegeRepository.generateSuggestedAccessCode("!!!", suffixNumber = 1234)
+        assertEquals("UNI1234", fallbackSuggested)
+        assertTrue(CollegeRepository.isValidCodeFormat(fallbackSuggested))
+
+        val defaultMsg = DiscussionMessage(id = "m1", userId = "u1", text = "Hello")
+        assertFalse(defaultMsg.isEdited)
+        val editedMsg = defaultMsg.copy(text = "Hello updated", isEdited = true)
+        assertTrue(editedMsg.isEdited)
+        assertEquals("Hello updated", editedMsg.text)
+    }
+
+    @Test
+    fun testAppUpdateUtilsVersionComparisonHttpsValidationAndParsing() {
+        // Strict HTTPS validation rejects unsafe schemes
+        assertTrue(AppUpdateUtils.isValidHttpsUrl("https://github.com/univault/app/releases/tag/v1.2.0"))
+        assertFalse(AppUpdateUtils.isValidHttpsUrl("http://insecure.example.com/app.json"))
+        assertFalse(AppUpdateUtils.isValidHttpsUrl("javascript:alert(1)"))
+        assertFalse(AppUpdateUtils.isValidHttpsUrl("file:///sdcard/update.apk"))
+
+        // Release source normalization
+        val ghShorthand = AppUpdateUtils.normalizeReleaseSource("univault/android-app")
+        assertEquals(ReleaseSourceKind.GITHUB_REPO, ghShorthand?.kind)
+        assertEquals("https://api.github.com/repos/univault/android-app/releases/latest", ghShorthand?.endpointUrl)
+
+        val ghUrl = AppUpdateUtils.normalizeReleaseSource("https://github.com/univault/android-app/releases")
+        assertEquals(ReleaseSourceKind.GITHUB_REPO, ghUrl?.kind)
+        assertEquals("univault/android-app", ghUrl?.displayInput)
+
+        val jsonUrl = AppUpdateUtils.normalizeReleaseSource("https://example.com/univault/release.json")
+        assertEquals(ReleaseSourceKind.HTTPS_JSON_MANIFEST, jsonUrl?.kind)
+        assertEquals(null, AppUpdateUtils.normalizeReleaseSource("http://example.com/release.json"))
+
+        // Version comparison (code and semantic version)
+        assertTrue(AppUpdateUtils.isNewerVersion(1, "1.0", 2, "1.1"))
+        assertFalse(AppUpdateUtils.isNewerVersion(2, "1.1", 2, "1.1"))
+        assertTrue(AppUpdateUtils.isNewerVersion(1, "1.0", 0, "v1.2.0"))
+        assertFalse(AppUpdateUtils.isNewerVersion(1, "1.2.0", 0, "v1.1.9"))
+
+        // GitHub release JSON parsing with APK asset detection
+        val ghRelease = AppUpdateUtils.parseGitHubReleaseJson(
+            """
+            {
+              "tag_name": "v1.3.0",
+              "name": "UniVault 1.3.0",
+              "html_url": "https://github.com/univault/android-app/releases/tag/v1.3.0",
+              "body": "Added AI Chat History and Discuss message editing.",
+              "published_at": "2026-11-25T10:00:00Z",
+              "assets": [
+                {
+                  "name": "UniVault-v1.3.0.apk",
+                  "size": 19293798,
+                  "browser_download_url": "https://github.com/univault/android-app/releases/download/v1.3.0/UniVault-v1.3.0.apk"
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+        assertEquals("v1.3.0", ghRelease?.versionName)
+        assertEquals("https://github.com/univault/android-app/releases/tag/v1.3.0", ghRelease?.releaseUrl)
+        assertEquals("https://github.com/univault/android-app/releases/download/v1.3.0/UniVault-v1.3.0.apk", ghRelease?.apkDownloadUrl)
+        assertEquals("UniVault-v1.3.0.apk", ghRelease?.apkFileName)
+        assertEquals("18.4 MB", AppUpdateUtils.formatApkSize(ghRelease?.apkSizeBytes ?: 0L))
+        assertEquals("2026-11-25", ghRelease?.publishedAt)
+
+        // Custom release JSON parsing rejects non-HTTPS URLs
+        val unsafeCustom = AppUpdateUtils.parseCustomReleaseJson(
+            """{"versionCode":5,"versionName":"2.0","apkUrl":"http://evil.example.com/app.apk"}"""
+        )
+        assertEquals(null, unsafeCustom)
+
+        val safeCustom = AppUpdateUtils.parseCustomReleaseJson(
+            """{"versionCode":5,"versionName":"2.0","releaseNotes":"Major refresh","apkUrl":"https://releases.example.com/univault-2.0.apk","apkFileName":"univault-2.0.apk","apkSizeBytes":15728640}"""
+        )
+        assertEquals(5, safeCustom?.versionCode)
+        assertEquals("2.0", safeCustom?.versionName)
+        assertEquals("Major refresh", safeCustom?.releaseNotes)
+        assertEquals("https://releases.example.com/univault-2.0.apk", safeCustom?.preferredDownloadUrl)
+        assertEquals("15.0 MB", AppUpdateUtils.formatApkSize(safeCustom?.apkSizeBytes ?: 0L))
     }
 }

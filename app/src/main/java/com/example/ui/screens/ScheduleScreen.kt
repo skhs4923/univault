@@ -81,8 +81,12 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.local.LocalTimetableClass
+import com.example.data.local.WeeklyTimetableDays
 import com.example.data.model.ScheduleItem
 import com.example.notifications.ClassReminderNotificationHelper
+import com.example.ui.viewmodel.LocalTimetableViewModel
 import com.example.ui.viewmodel.ScheduleViewModel
 import com.example.util.ArrangedClassItem
 import com.example.util.TimetableScheduleHelper
@@ -91,23 +95,31 @@ import kotlinx.coroutines.delay
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ScheduleScreen(
-    viewModel: ScheduleViewModel
+    viewModel: ScheduleViewModel,
+    localTimetableViewModel: LocalTimetableViewModel? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val schedules by viewModel.schedules.collectAsState()
     val metrics by viewModel.metrics.collectAsState()
     val isScanningTimetable by viewModel.isScanningTimetable.collectAsState()
+    val isSyncingLocalToCloud by viewModel.isSyncingLocalToCloud.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsState()
     val isStatusError by viewModel.isStatusError.collectAsState()
     val remindersEnabled by viewModel.remindersEnabled.collectAsState()
     val scheduledReminderCount by viewModel.scheduledReminderCount.collectAsState()
 
-    var selectedTab by remember { mutableStateOf(0) } // 0: Timetable Classes, 1: Exam Dates, 2: Syllabus Milestones
+    var selectedTab by remember { mutableStateOf(0) } // 0: Timetable Classes, 1: Exam Dates, 2: Syllabus Milestones, 3: Local Weekly (Room)
     var showAddDialog by remember { mutableStateOf(false) }
+    var showLocalClassDialog by remember { mutableStateOf(false) }
+    var editingLocalClass by remember { mutableStateOf<LocalTimetableClass?>(null) }
     var showAllClasses by remember { mutableStateOf(false) }
     var showAllExams by remember { mutableStateOf(false) }
     var showAllMilestones by remember { mutableStateOf(false) }
+    val localSelectedDayFilter by (localTimetableViewModel?.selectedDayFilter?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf<Int?>(null) })
+    val localClassesCount by (localTimetableViewModel?.allClasses?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf(emptyList<LocalTimetableClass>()) })
     var pendingPhotoTargetType by remember { mutableStateOf("CLASS") }
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var hasNotificationPermission by remember {
@@ -273,7 +285,8 @@ fun ScheduleScreen(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "${allClasses.size} Classes • ${metrics.upcomingExams} Exams • ${metrics.totalMilestones} Milestones",
+                            text = "${allClasses.size} Classes • ${metrics.upcomingExams} Exams • ${metrics.totalMilestones} Milestones" +
+                                if (localTimetableViewModel != null) " • ${localClassesCount.size} Local" else "",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
                         )
@@ -338,10 +351,16 @@ fun ScheduleScreen(
                 }
             }
 
-            // Tabs: Timetable Classes, Exam Dates, Syllabus Milestones
-            val tabs = listOf("Timetable Classes", "Exam Dates", "Syllabus Milestones")
+            // Tabs: Timetable Classes, Exam Dates, Syllabus Milestones, Local Weekly (Room)
+            val tabs = remember(localTimetableViewModel != null) {
+                if (localTimetableViewModel != null) {
+                    listOf("Timetable Classes", "Exam Dates", "Syllabus Milestones", "Local Weekly")
+                } else {
+                    listOf("Timetable Classes", "Exam Dates", "Syllabus Milestones")
+                }
+            }
             ScrollableTabRow(
-                selectedTabIndex = selectedTab,
+                selectedTabIndex = selectedTab.coerceIn(0, tabs.lastIndex),
                 containerColor = MaterialTheme.colorScheme.surface,
                 edgePadding = 16.dp,
                 modifier = Modifier.fillMaxWidth()
@@ -362,11 +381,32 @@ fun ScheduleScreen(
                                 softWrap = false
                             )
                         },
-                        modifier = Modifier.padding(horizontal = 4.dp)
+                        modifier = Modifier
+                            .padding(horizontal = 4.dp)
+                            .testTag("schedule_tab_$index")
                     )
                 }
             }
 
+            if (selectedTab == 3 && localTimetableViewModel != null) {
+                LocalWeeklyTimetablePanel(
+                    viewModel = localTimetableViewModel,
+                    isSyncingToCloud = isSyncingLocalToCloud,
+                    onSyncToCloud = {
+                        viewModel.syncLocalClassesToCloud(localClassesCount) { message, isError ->
+                            localTimetableViewModel.setStatusMessage(message, isError)
+                        }
+                    },
+                    onRequestAddClass = {
+                        editingLocalClass = null
+                        showLocalClassDialog = true
+                    },
+                    onRequestEditClass = { entry ->
+                        editingLocalClass = entry
+                        showLocalClassDialog = true
+                    }
+                )
+            } else {
             // Upcoming / All & 15m Reminder controls (shared across Timetable Classes, Exam Dates & Syllabus Milestones)
             FlowRow(
                 modifier = Modifier
@@ -524,6 +564,7 @@ fun ScheduleScreen(
                     }
                 }
             }
+            }
         }
 
         Column(
@@ -533,45 +574,54 @@ fun ScheduleScreen(
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            ExtendedFloatingActionButton(
-                onClick = {
-                    if (!isScanningTimetable) {
-                        pendingPhotoTargetType = activeTypeKey
-                        timetablePhotoPicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            if (selectedTab != 3) {
+                ExtendedFloatingActionButton(
+                    onClick = {
+                        if (!isScanningTimetable) {
+                            pendingPhotoTargetType = activeTypeKey
+                            timetablePhotoPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
+                    },
+                    expanded = true,
+                    icon = {
+                        if (isScanningTimetable) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = "Add schedule photo with AI"
+                            )
+                        }
+                    },
+                    text = {
+                        Text(
+                            text = if (isScanningTimetable) "Scanning..." else "Add Photo AI",
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
                         )
-                    }
-                },
-                expanded = true,
-                icon = {
-                    if (isScanningTimetable) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.AutoAwesome,
-                            contentDescription = "Add schedule photo with AI"
-                        )
-                    }
-                },
-                text = {
-                    Text(
-                        text = if (isScanningTimetable) "Scanning..." else "Add Photo AI",
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                },
-                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier.testTag("scan_timetable_photo_button")
-            )
+                    },
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.testTag("scan_timetable_photo_button")
+                )
+            }
 
             FloatingActionButton(
-                onClick = { showAddDialog = true },
+                onClick = {
+                    if (selectedTab == 3 && localTimetableViewModel != null) {
+                        editingLocalClass = null
+                        showLocalClassDialog = true
+                    } else {
+                        showAddDialog = true
+                    }
+                },
                 modifier = Modifier.testTag("add_schedule_fab"),
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary
@@ -579,6 +629,34 @@ fun ScheduleScreen(
                 Icon(Icons.Default.Add, contentDescription = "Add Schedule Item")
             }
         }
+    }
+
+    if (showLocalClassDialog && localTimetableViewModel != null) {
+        LocalTimetableClassDialog(
+            initialEntry = editingLocalClass,
+            initialDayOfWeek = editingLocalClass?.dayOfWeek
+                ?: localSelectedDayFilter
+                ?: WeeklyTimetableDays.MONDAY,
+            onDismiss = {
+                showLocalClassDialog = false
+                editingLocalClass = null
+            },
+            onConfirm = { subject, code, day, start, end, room, instructor, notes ->
+                localTimetableViewModel.saveClass(
+                    editingId = editingLocalClass?.id ?: 0L,
+                    subjectName = subject,
+                    courseCode = code,
+                    dayOfWeek = day,
+                    startTime = start,
+                    endTime = end,
+                    roomNumber = room,
+                    instructor = instructor,
+                    notes = notes
+                )
+                showLocalClassDialog = false
+                editingLocalClass = null
+            }
+        )
     }
 
     if (showAddDialog) {

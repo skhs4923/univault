@@ -7,6 +7,7 @@ import com.example.util.OperationType
 import com.example.util.handleFirestoreError
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -53,7 +54,14 @@ class DiscussionRepository(
                 .whereEqualTo("channel", channel)
                 .orderBy("createdAt", Query.Direction.ASCENDING)
                 .snapshots()
-                .map { snapshot -> snapshot.toObjects(DiscussionMessage::class.java) }
+                .map { snapshot ->
+                    snapshot.documents.mapNotNull { doc ->
+                        doc.toObject(
+                            DiscussionMessage::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    }
+                }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
                         .filterIsInstance<FirebaseFirestoreException>()
@@ -75,7 +83,14 @@ class DiscussionRepository(
                 .orderBy("createdAt", Query.Direction.DESCENDING)
                 .limit(limit)
                 .snapshots()
-                .map { snapshot -> snapshot.toObjects(DiscussionMessage::class.java) }
+                .map { snapshot ->
+                    snapshot.documents.mapNotNull { doc ->
+                        doc.toObject(
+                            DiscussionMessage::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    }
+                }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
                         .filterIsInstance<FirebaseFirestoreException>()
@@ -91,14 +106,16 @@ class DiscussionRepository(
 
     suspend fun sendMessage(channel: String, text: String) {
         val uid = requireUserId()
-        val userName = auth.currentUser?.displayName ?: "Student"
+        val trimmed = text.trim().take(MAX_MESSAGE_LENGTH)
+        require(trimmed.isNotBlank()) { "Message cannot be empty." }
+        val userName = (auth.currentUser?.displayName?.trim()?.ifBlank { null } ?: "Student").take(100)
         val docRef = messagesCollection().document()
         val payload = mapOf(
             "userId" to uid,
             "collegeId" to collegeId,
             "userName" to userName,
-            "channel" to channel,
-            "text" to text.trim(),
+            "channel" to channel.trim().take(100),
+            "text" to trimmed,
             "createdAt" to FieldValue.serverTimestamp()
         )
         try {
@@ -109,5 +126,136 @@ class DiscussionRepository(
             handleFirestoreError(e, OperationType.CREATE, docRef.path)
             throw e
         }
+    }
+
+    suspend fun editMessage(messageId: String, newText: String): Result<Unit> {
+        val trimmed = newText.trim().take(MAX_MESSAGE_LENGTH)
+        try {
+            requireUserId()
+            require(messageId.isNotBlank()) { "Message ID must not be blank." }
+            require(trimmed.isNotBlank()) { "Message text cannot be empty." }
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+
+        val docRef = messagesCollection().document(messageId)
+        val updates = mapOf<String, Any>(
+            "text" to trimmed,
+            "isEdited" to true,
+            "editedAt" to FieldValue.serverTimestamp()
+        )
+        return try {
+            docRef.update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteMessage(messageId: String): Result<Unit> {
+        try {
+            requireUserId()
+            require(messageId.isNotBlank()) { "Message ID must not be blank." }
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+
+        val docRef = messagesCollection().document(messageId)
+        return try {
+            docRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun migrateUserMessagesChannel(oldChannel: String, newChannel: String): Result<Int> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val cleanOld = oldChannel.trim()
+        val cleanNew = newChannel.trim().take(100)
+        if (cleanOld.isBlank() || cleanNew.isBlank() || cleanOld == cleanNew) {
+            return Result.success(0)
+        }
+
+        val path = "colleges/$collegeId/discussion_messages"
+        return try {
+            val snapshot = messagesCollection()
+                .whereEqualTo("channel", cleanOld)
+                .get()
+                .await()
+
+            val ownedDocs = snapshot.documents.filter { it.getString("userId") == uid }
+            var migratedCount = 0
+            val fallbackName = (auth.currentUser?.displayName?.trim()?.ifBlank { null } ?: "Student").take(100)
+
+            for (doc in ownedDocs) {
+                val text = doc.getString("text")?.trim().orEmpty().take(MAX_MESSAGE_LENGTH)
+                if (text.isBlank()) continue
+                val userName = doc.getString("userName")?.trim()?.ifBlank { fallbackName }?.take(100) ?: fallbackName
+                val newDocRef = messagesCollection().document()
+                val payload = mapOf(
+                    "userId" to uid,
+                    "collegeId" to collegeId,
+                    "userName" to userName,
+                    "channel" to cleanNew,
+                    "text" to text,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+                newDocRef.set(payload).await()
+                doc.reference.delete().await()
+                migratedCount++
+            }
+            Result.success(migratedCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteUserMessagesInChannel(channel: String): Result<Int> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val cleanChannel = channel.trim()
+        if (cleanChannel.isBlank()) return Result.success(0)
+
+        val path = "colleges/$collegeId/discussion_messages"
+        return try {
+            val snapshot = messagesCollection()
+                .whereEqualTo("channel", cleanChannel)
+                .get()
+                .await()
+
+            val ownedDocs = snapshot.documents.filter { it.getString("userId") == uid }
+            var deletedCount = 0
+            for (doc in ownedDocs) {
+                doc.reference.delete().await()
+                deletedCount++
+            }
+            Result.success(deletedCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    companion object {
+        const val MAX_MESSAGE_LENGTH = 5000
     }
 }

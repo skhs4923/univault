@@ -97,6 +97,8 @@
         "userName": { "type": "string", "description": "Sender name" },
         "channel": { "type": "string", "description": "Course code or topic channel" },
         "text": { "type": "string", "description": "Message text" },
+        "isEdited": { "type": "boolean", "description": "Whether the sender has edited this message" },
+        "editedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of the last edit" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server send timestamp" }
       },
       "required": ["userId", "collegeId", "userName", "channel", "text", "createdAt"]
@@ -181,6 +183,39 @@
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
       },
       "required": ["userId", "collegeId", "title", "subject", "cardsJson", "createdAt", "updatedAt"]
+    },
+    "AiChatSession": {
+      "title": "AiChatSession",
+      "description": "Saved AI Tutor chatbot conversation thread scoped to a user within a college workspace",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner student UID" },
+        "collegeId": { "type": "string", "description": "Parent college workspace ID" },
+        "title": { "type": "string", "description": "Conversation title derived from the opening prompt" },
+        "lastMessagePreview": { "type": "string", "description": "Preview snippet of the most recent message" },
+        "messageCount": { "type": "integer", "description": "Total user and AI messages in this thread" },
+        "messagesJson": { "type": "string", "description": "Serialized JSON array of chat messages" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server last-updated timestamp" }
+      },
+      "required": ["userId", "collegeId", "title", "messagesJson", "createdAt", "updatedAt"]
+    },
+    "AppReleaseConfig": {
+      "title": "AppReleaseConfig",
+      "description": "Read-only app release metadata published by administrators for safe in-app update checks",
+      "type": "object",
+      "properties": {
+        "versionCode": { "type": "integer", "description": "Latest Android versionCode integer" },
+        "versionName": { "type": "string", "description": "Latest human-readable version name (e.g. 1.2.0)" },
+        "releaseNotes": { "type": "string", "description": "Summary of changes in this release" },
+        "releaseUrl": { "type": "string", "description": "Verified HTTPS URL to official release page" },
+        "apkUrl": { "type": "string", "description": "Verified HTTPS URL to download the updated APK in browser" },
+        "apkFileName": { "type": "string", "description": "Optional APK filename (e.g. univault-v1.2.apk)" },
+        "apkSizeBytes": { "type": "integer", "description": "Optional APK file size in bytes" },
+        "publishedAt": { "type": "string", "format": "date-time", "description": "Release publication timestamp" },
+        "isMandatory": { "type": "boolean", "description": "Whether the update is strongly recommended" }
+      },
+      "required": ["versionCode", "versionName", "releaseUrl"]
     }
   },
   "firestore": {
@@ -223,6 +258,14 @@
     "/colleges/{collegeId}/flashcard_decks/{deckId}": {
       "schema": { "$ref": "#/entities/FlashcardDeck" },
       "description": "College-scoped AI and user-generated digital flashcard decks"
+    },
+    "/colleges/{collegeId}/ai_chat_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/AiChatSession" },
+      "description": "College-scoped, per-user saved AI Tutor chatbot conversations"
+    },
+    "/app_config/{configId}": {
+      "schema": { "$ref": "#/entities/AppReleaseConfig" },
+      "description": "Read-only app release metadata for in-app update verification"
     }
   }
 }

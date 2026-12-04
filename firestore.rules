@@ -101,6 +101,8 @@ service cloud.firestore {
              data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100 &&
              data.channel is string && data.channel.size() >= 1 && data.channel.size() <= 100 &&
              data.text is string && data.text.size() >= 1 && data.text.size() <= 5000 &&
+             (!('isEdited' in data) || data.isEdited is bool) &&
+             (!('editedAt' in data) || (data.editedAt is timestamp && data.editedAt <= request.time)) &&
              data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
@@ -165,6 +167,24 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidAiChatSession(data, collegeId) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.collegeId is string && data.collegeId == collegeId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+             (!('lastMessagePreview' in data) || (data.lastMessagePreview is string && data.lastMessagePreview.size() <= 300)) &&
+             (!('messageCount' in data) || (data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 1000)) &&
+             data.messagesJson is string && data.messagesJson.size() <= 200000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // 00. Read-Only App Release Config (get by signed-in users; listing & client writes forbidden)
+    match /app_config/{configId} {
+      allow get: if isSignedIn() && isValidId(configId);
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+
     // 0. Special Access Code Lookup (get by exact code only; listing forbidden)
     match /college_codes/{codeKey} {
       allow get: if isSignedIn() && isValidCode(codeKey);
@@ -180,7 +200,15 @@ service cloud.firestore {
                        get(/databases/$(database)/documents/colleges/$(incoming().collegeId)).data.ownerId == request.auth.uid &&
                        get(/databases/$(database)/documents/colleges/$(incoming().collegeId)).data.accessCode == codeKey;
 
-      allow update: if false;
+      allow update: if isSignedIn() &&
+                       isValidCode(codeKey) &&
+                       existing().ownerId == request.auth.uid &&
+                       isValidCollegeCode(incoming()) &&
+                       incoming().collegeId == existing().collegeId &&
+                       incoming().accessCode == existing().accessCode &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['collegeName', 'description', 'ownerName']);
       allow delete: if isSignedIn() && isValidCode(codeKey) && existing().ownerId == request.auth.uid;
     }
 
@@ -207,7 +235,7 @@ service cloud.firestore {
                        incoming().collegeId == existing().collegeId &&
                        incoming().ownerId == existing().ownerId &&
                        incoming().unlockedAt == existing().unlockedAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['collegeName', 'description', 'ownerName']) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['collegeName', 'description', 'ownerName', 'accessCode']) &&
                        get(/databases/$(database)/documents/colleges/$(collegeId)).data.accessCode == incoming().accessCode;
 
       allow delete: if isSignedIn() && isValidId(collegeId) && request.auth.uid == userId;
@@ -233,9 +261,8 @@ service cloud.firestore {
                        existing().ownerId == request.auth.uid &&
                        incoming().ownerId == existing().ownerId &&
                        incoming().collegeId == existing().collegeId &&
-                       incoming().accessCode == existing().accessCode &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['collegeName', 'description', 'ownerName', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['collegeName', 'description', 'ownerName', 'accessCode', 'updatedAt']);
 
       allow delete: if isSignedIn() && isValidId(collegeId) && existing().ownerId == request.auth.uid;
 
@@ -333,7 +360,7 @@ service cloud.firestore {
                          incoming().userId == existing().userId &&
                          incoming().collegeId == existing().collegeId &&
                          incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['text', 'userName']) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['text', 'userName', 'isEdited', 'editedAt']) &&
                          hasUnlockedCollege(collegeId);
 
         allow delete: if isSignedIn() &&
@@ -484,6 +511,46 @@ service cloud.firestore {
 
         allow delete: if isSignedIn() &&
                          isValidId(deckId) &&
+                         existing().userId == request.auth.uid &&
+                         hasUnlockedCollege(collegeId);
+      }
+
+      // 1g. College-Scoped AI Tutor Chat History Sessions
+      match /ai_chat_sessions/{sessionId} {
+        allow get: if isSignedIn() &&
+                      isValidId(sessionId) &&
+                      existing().userId == request.auth.uid &&
+                      hasUnlockedCollege(collegeId);
+
+        allow list: if isSignedIn() &&
+                       resource.data.userId == request.auth.uid &&
+                       hasUnlockedCollege(collegeId);
+
+        allow create: if isSignedIn() &&
+                         isValidId(sessionId) &&
+                         incoming().keys().hasAll(['userId', 'collegeId', 'title', 'messagesJson', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'collegeId', 'title', 'lastMessagePreview',
+                           'messageCount', 'messagesJson', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidAiChatSession(incoming(), collegeId) &&
+                         hasUnlockedCollege(collegeId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(sessionId) &&
+                         isValidAiChatSession(incoming(), collegeId) &&
+                         existing().userId == request.auth.uid &&
+                         incoming().userId == existing().userId &&
+                         incoming().collegeId == existing().collegeId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title', 'lastMessagePreview', 'messageCount',
+                           'messagesJson', 'updatedAt'
+                         ]) &&
+                         hasUnlockedCollege(collegeId);
+
+        allow delete: if isSignedIn() &&
+                         isValidId(sessionId) &&
                          existing().userId == request.auth.uid &&
                          hasUnlockedCollege(collegeId);
       }

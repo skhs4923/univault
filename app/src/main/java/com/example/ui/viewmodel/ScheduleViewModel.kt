@@ -11,11 +11,13 @@ import android.os.Build
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.local.LocalTimetableClass
 import com.example.data.model.ScheduleItem
 import com.example.data.repository.AiTutorRepository
 import com.example.data.repository.ScheduleRepository
 import com.example.notifications.ClassReminderNotificationHelper
 import com.example.notifications.ClassReminderScheduler
+import com.example.util.TimetableScheduleHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -55,6 +57,9 @@ class ScheduleViewModel(
 
     private val _isScanningTimetable = MutableStateFlow(false)
     val isScanningTimetable: StateFlow<Boolean> = _isScanningTimetable.asStateFlow()
+
+    private val _isSyncingLocalToCloud = MutableStateFlow(false)
+    val isSyncingLocalToCloud: StateFlow<Boolean> = _isSyncingLocalToCloud.asStateFlow()
 
     private val _remindersEnabled = MutableStateFlow(
         appContext?.let { ClassReminderNotificationHelper.isRemindersEnabled(it) } ?: true
@@ -299,12 +304,115 @@ class ScheduleViewModel(
         }
     }
 
+    fun syncLocalClassesToCloud(
+        localClasses: List<LocalTimetableClass>,
+        onResult: (message: String, isError: Boolean) -> Unit = { _, _ -> }
+    ) {
+        if (_isSyncingLocalToCloud.value) return
+        if (localClasses.isEmpty()) {
+            val msg = "Add at least one local class before syncing to cloud."
+            _isStatusError.value = false
+            _statusMessage.value = msg
+            onResult(msg, false)
+            return
+        }
+
+        viewModelScope.launch {
+            _isSyncingLocalToCloud.value = true
+            try {
+                val existingSignatures = schedules.value
+                    .filter { it.type == "CLASS" }
+                    .map { buildClassSyncSignature(it.title, it.dayOfWeek, it.timeSlot) }
+                    .toMutableSet()
+
+                var addedCount = 0
+                var skippedCount = 0
+
+                for (local in localClasses) {
+                    val mapped = mapLocalClassToScheduleItem(local)
+                    if (mapped.title.isBlank()) continue
+                    val signature = buildClassSyncSignature(
+                        mapped.title,
+                        mapped.dayOfWeek,
+                        mapped.timeSlot
+                    )
+                    if (existingSignatures.contains(signature)) {
+                        skippedCount++
+                        continue
+                    }
+                    repository.addSchedule(mapped)
+                    existingSignatures.add(signature)
+                    addedCount++
+                }
+
+                val msg = when {
+                    addedCount > 0 && skippedCount > 0 ->
+                        "Synced $addedCount new ${if (addedCount == 1) "class" else "classes"} to cloud ($skippedCount already synced)."
+                    addedCount > 0 ->
+                        "Synced $addedCount ${if (addedCount == 1) "class" else "classes"} to your cloud timetable."
+                    else ->
+                        "All $skippedCount local ${if (skippedCount == 1) "class is" else "classes are"} already synced to cloud."
+                }
+                _isStatusError.value = false
+                _statusMessage.value = msg
+                onResult(msg, false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to sync local weekly classes to Firestore", e)
+                val errMsg = "Cloud sync failed: ${e.localizedMessage ?: "Please check your connection."}"
+                _isStatusError.value = true
+                _statusMessage.value = errMsg
+                onResult(errMsg, true)
+            } finally {
+                _isSyncingLocalToCloud.value = false
+            }
+        }
+    }
+
     fun clearStatusMessage() {
         _statusMessage.value = null
         _isStatusError.value = false
     }
 
     companion object {
+        internal fun mapLocalClassToScheduleItem(local: LocalTimetableClass): ScheduleItem {
+            val cleanStart = local.startTime.trim()
+            val cleanEnd = local.endTime.trim()
+            val formattedSlot = when {
+                cleanStart.isNotBlank() && cleanEnd.isNotBlank() -> "$cleanStart - $cleanEnd"
+                cleanStart.isNotBlank() -> cleanStart
+                cleanEnd.isNotBlank() -> cleanEnd
+                else -> "09:00 - 10:00 AM"
+            }
+            val combinedNotes = listOfNotNull(
+                local.roomNumber.trim().takeIf { it.isNotBlank() }?.let { "Room: $it" },
+                local.instructor.trim().takeIf { it.isNotBlank() }?.let { "Instructor: $it" },
+                local.notes.trim().takeIf { it.isNotBlank() }
+            ).joinToString(" • ").take(5000)
+
+            return ScheduleItem(
+                title = local.subjectName.trim().take(200),
+                courseCode = local.courseCode.trim().uppercase().ifBlank { "CLASS" }.take(50),
+                dayOfWeek = local.dayFullName,
+                timeSlot = formattedSlot.take(100),
+                type = "CLASS",
+                dueDate = "",
+                isCompleted = false,
+                syllabusNotes = combinedNotes
+            )
+        }
+
+        internal fun buildClassSyncSignature(
+            title: String,
+            dayOfWeek: String,
+            timeSlot: String
+        ): String {
+            val normalizedTitle = title.trim().lowercase().replace(Regex("\\s+"), " ")
+            val dayIso = TimetableScheduleHelper.parseWeekdayIso(dayOfWeek)
+            val (startMin, endMin) = TimetableScheduleHelper.parseTimeRangeMinutes(timeSlot)
+            return "$normalizedTitle|$dayIso|$startMin|${endMin ?: -1}"
+        }
         internal fun decodeScaledTimetableBitmap(context: Context, uri: Uri): Bitmap {
             val resolver = context.contentResolver
 

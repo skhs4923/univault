@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.Lightbulb
@@ -49,6 +50,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -106,9 +108,13 @@ fun FlashcardsTabContent(
         cardCount: Int
     ) -> Unit,
     onOpenDeck: (FlashcardDeck, Boolean) -> Unit,
-    onDeleteDeck: (FlashcardDeck) -> Unit
+    onDeleteDeck: (FlashcardDeck) -> Unit,
+    onCreateManualDeck: (title: String, subject: String, courseCode: String, cards: List<FlashcardItem>) -> Unit = { _, _, _, _ -> },
+    onUpdateDeck: (deck: FlashcardDeck, title: String, subject: String, courseCode: String, cards: List<FlashcardItem>) -> Unit = { _, _, _, _, _ -> }
 ) {
     var showGeneratorDialog by remember { mutableStateOf(false) }
+    var showCreateManualDialog by remember { mutableStateOf(false) }
+    var deckToEdit by remember { mutableStateOf<FlashcardDeck?>(null) }
     var deckToDelete by remember { mutableStateOf<FlashcardDeck?>(null) }
 
     Column(
@@ -125,13 +131,13 @@ fun FlashcardsTabContent(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Note-to-Flashcard Studio",
+                            text = "Flashcard Studio",
                             style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Select paragraphs from any Vault note or paste copied excerpts to auto-build interactive flip-card decks.",
+                            text = "Generate flip-card decks from Vault notes with AI or craft and edit your own custom decks.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
                         )
@@ -163,12 +169,28 @@ fun FlashcardsTabContent(
                             color = MaterialTheme.colorScheme.onPrimary
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Generating Flashcard Deck...")
+                        Text("Saving Flashcard Deck...")
                     } else {
                         Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Create Flashcards from Notes")
                     }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                FilledTonalButton(
+                    onClick = { showCreateManualDialog = true },
+                    enabled = !isGenerating,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("create_manual_deck_btn"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Create Custom Deck")
                 }
             }
         }
@@ -254,7 +276,7 @@ fun FlashcardsTabContent(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Select text from any lecture note in Vault or tap 'Create Flashcards from Notes' above.",
+                        text = "Generate cards from any lecture note in Vault or tap 'Create Custom Deck' above.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
@@ -293,6 +315,16 @@ fun FlashcardsTabContent(
                                         text = "${deck.subject} • ${deck.courseCode}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { deckToEdit = deck },
+                                    modifier = Modifier.testTag("edit_deck_btn_${deck.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Edit,
+                                        contentDescription = "Edit deck",
+                                        tint = MaterialTheme.colorScheme.primary
                                     )
                                 }
                                 IconButton(
@@ -398,11 +430,36 @@ fun FlashcardsTabContent(
         )
     }
 
+    if (showCreateManualDialog) {
+        FlashcardDeckEditorDialog(
+            existingDeck = null,
+            isSaving = isGenerating,
+            onDismiss = { showCreateManualDialog = false },
+            onSave = { title, subject, code, cards ->
+                onCreateManualDeck(title, subject, code, cards)
+                showCreateManualDialog = false
+            }
+        )
+    }
+
+    deckToEdit?.let { deck ->
+        FlashcardDeckEditorDialog(
+            existingDeck = deck,
+            isSaving = isGenerating,
+            onDismiss = { deckToEdit = null },
+            onSave = { title, subject, code, cards ->
+                onUpdateDeck(deck, title, subject, code, cards)
+                deckToEdit = null
+            }
+        )
+    }
+
     deckToDelete?.let { deck ->
+        val cardWord = if (deck.cardsCount == 1) "card" else "cards"
         AlertDialog(
             onDismissRequest = { deckToDelete = null },
             title = { Text("Delete Flashcard Deck") },
-            text = { Text("Delete \"${deck.title}\" (${deck.cardsCount} cards)? This cannot be undone.") },
+            text = { Text("Delete \"${deck.title}\" (${deck.cardsCount} $cardWord)? This cannot be undone.") },
             confirmButton = {
                 TextButton(onClick = {
                     onDeleteDeck(deck)
@@ -730,7 +787,8 @@ fun FlashcardReviewDialog(
     onMarkMastered: (Boolean) -> Unit,
     onRestart: (Boolean) -> Unit,
     onResetProgress: () -> Unit,
-    onAddCard: (String, String, String) -> Unit
+    onAddCard: (String, String, String) -> Unit,
+    onEditDeck: ((FlashcardDeck) -> Unit)? = null
 ) {
     Dialog(
         onDismissRequest = onClose,
@@ -752,7 +810,8 @@ fun FlashcardReviewDialog(
                 onMarkMastered = onMarkMastered,
                 onRestart = onRestart,
                 onResetProgress = onResetProgress,
-                onAddCard = onAddCard
+                onAddCard = onAddCard,
+                onEditDeck = onEditDeck
             )
         }
     }
@@ -771,7 +830,8 @@ fun FlashcardReviewView(
     onMarkMastered: (Boolean) -> Unit,
     onRestart: (Boolean) -> Unit,
     onResetProgress: () -> Unit,
-    onAddCard: (front: String, back: String, hint: String) -> Unit
+    onAddCard: (front: String, back: String, hint: String) -> Unit,
+    onEditDeck: ((FlashcardDeck) -> Unit)? = null
 ) {
     BackHandler { onClose() }
 
@@ -806,6 +866,14 @@ fun FlashcardReviewView(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary
                         )
+                    }
+                    if (onEditDeck != null) {
+                        IconButton(
+                            onClick = { onEditDeck(session.deck) },
+                            modifier = Modifier.testTag("flashcard_review_edit_deck_btn")
+                        ) {
+                            Icon(Icons.Default.Edit, contentDescription = "Edit deck")
+                        }
                     }
                     IconButton(onClick = { showBrowseDialog = true }) {
                         Icon(Icons.Default.Visibility, contentDescription = "Browse all cards")

@@ -27,14 +27,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Quiz
@@ -91,6 +92,32 @@ fun AiTutorScreen(
     val workspaceSnapshot by viewModel.workspaceSnapshot.collectAsState()
     val useWorkspaceContext by viewModel.useWorkspaceContext.collectAsState()
     val workspaceAnalysis by viewModel.workspaceAnalysis.collectAsState()
+    val chatHistory by viewModel.chatHistory.collectAsState()
+    val activeSessionId by viewModel.activeSessionId.collectAsState()
+    val activeSessionTitle by viewModel.activeSessionTitle.collectAsState()
+    val isViewingHistory by viewModel.isViewingHistory.collectAsState()
+    val isSavingSession by viewModel.isSavingSession.collectAsState()
+    val historyNotice by viewModel.historyNotice.collectAsState()
+
+    if (isViewingHistory) {
+        AiChatHistoryScreen(
+            sessions = chatHistory,
+            activeSessionId = activeSessionId,
+            onBack = { viewModel.closeHistory() },
+            onOpenSession = { session ->
+                selectedTab = 0
+                viewModel.openSession(session)
+            },
+            onStartNewChat = {
+                selectedTab = 0
+                viewModel.startNewChat()
+            },
+            onDeleteSession = { sessionId ->
+                viewModel.deleteSession(sessionId)
+            }
+        )
+        return
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         ScrollableTabRow(
@@ -173,9 +200,15 @@ fun AiTutorScreen(
                 isStreaming = isStreaming,
                 workspaceSnapshot = workspaceSnapshot,
                 useWorkspaceContext = useWorkspaceContext,
+                historyCount = chatHistory.size,
+                activeSessionTitle = activeSessionTitle,
+                isSavingSession = isSavingSession,
+                historyNotice = historyNotice,
+                onDismissHistoryNotice = { viewModel.clearHistoryNotice() },
                 onToggleWorkspaceContext = { viewModel.setUseWorkspaceContext(it) },
                 onSendMessage = { viewModel.sendMessage(it) },
-                onClearChat = { viewModel.clearChat() },
+                onClearChat = { viewModel.startNewChat() },
+                onOpenHistory = { viewModel.openHistory() },
                 onOpenWorkspaceInsights = { selectedTab = 1 }
             )
             1 -> WorkspaceInsightsTab(
@@ -215,9 +248,15 @@ fun ChatTutorTab(
     isStreaming: Boolean,
     workspaceSnapshot: WorkspaceAnalysisSnapshot,
     useWorkspaceContext: Boolean,
+    historyCount: Int,
+    activeSessionTitle: String?,
+    isSavingSession: Boolean,
+    historyNotice: String?,
+    onDismissHistoryNotice: () -> Unit,
     onToggleWorkspaceContext: (Boolean) -> Unit,
     onSendMessage: (String) -> Unit,
     onClearChat: () -> Unit,
+    onOpenHistory: () -> Unit,
     onOpenWorkspaceInsights: () -> Unit
 ) {
     var inputText by remember { mutableStateOf("") }
@@ -290,7 +329,82 @@ fun ChatTutorTab(
             }
         }
 
-        // Quick Prompt Chips + Clear Chat
+        // Active Saved Chat / History Notice Bar
+        if (!activeSessionTitle.isNullOrBlank() || isSavingSession) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.History,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (isSavingSession) {
+                            "Saving to chat history..."
+                        } else {
+                            "Saved Chat: ${activeSessionTitle.orEmpty()}"
+                        },
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = onOpenHistory,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.testTag("ai_active_session_history_btn")
+                    ) {
+                        Text("History ($historyCount)", fontSize = 11.sp)
+                    }
+                }
+            }
+        }
+
+        if (!historyNotice.isNullOrBlank()) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.tertiaryContainer
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = historyNotice,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = onDismissHistoryNotice,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                    ) {
+                        Text("Dismiss", fontSize = 11.sp, color = MaterialTheme.colorScheme.onTertiaryContainer)
+                    }
+                }
+            }
+        }
+
+        // Chat History + New Chat + Quick Prompt Chips
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -299,12 +413,28 @@ fun ChatTutorTab(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            FilterChip(
+                selected = false,
+                enabled = !isStreaming,
+                onClick = onOpenHistory,
+                leadingIcon = {
+                    Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(15.dp))
+                },
+                label = {
+                    Text(
+                        text = if (historyCount > 0) "History ($historyCount)" else "Chat History",
+                        fontSize = 11.sp,
+                        maxLines = 1
+                    )
+                },
+                modifier = Modifier.testTag("ai_chat_history_chip")
+            )
             if (messages.size > 1 && !isStreaming) {
                 FilterChip(
                     selected = false,
                     onClick = onClearChat,
                     leadingIcon = {
-                        Icon(Icons.Default.DeleteSweep, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Icon(Icons.Default.AddComment, contentDescription = null, modifier = Modifier.size(15.dp))
                     },
                     label = { Text("New Chat", fontSize = 11.sp, maxLines = 1) },
                     modifier = Modifier.testTag("ai_clear_chat_chip")

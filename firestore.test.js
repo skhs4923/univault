@@ -399,3 +399,279 @@ test("Flashcard decks: enforce owner isolation, schema validation, and college u
     aliceDb.collection("colleges").doc("col_mit").collection("flashcard_decks").where("userId", "==", ALICE_UID).get()
   );
 });
+
+test("AI chat sessions: enforce owner isolation, schema validation, immutable createdAt, and college unlock", async () => {
+  const aliceDb = await setupCollegeForUser(ALICE_UID, "col_mit", "MIT Campus", "MIT2026");
+
+  // Unauthenticated cannot read or write ai_chat_sessions
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  await assertFails(
+    unauthDb.collection("colleges").doc("col_mit").collection("ai_chat_sessions").get()
+  );
+
+  const created = new Date(Date.now() - 5000);
+  // Alice can create a valid AI chat session matching Kotlin repository payload
+  await assertSucceeds(
+    aliceDb.collection("colleges").doc("col_mit").collection("ai_chat_sessions").doc("chat_1").set({
+      userId: ALICE_UID,
+      collegeId: "col_mit",
+      title: "Explain Banker's Algorithm",
+      lastMessagePreview: "Banker's algorithm tests for safe resource allocation sequences.",
+      messageCount: 2,
+      messagesJson: '[{"id":"m1","sender":"user","text":"Explain Banker\'s Algorithm","isError":false,"timestamp":1700000000000}]',
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Alice can update conversation messages and preview while preserving createdAt
+  await assertSucceeds(
+    aliceDb.collection("colleges").doc("col_mit").collection("ai_chat_sessions").doc("chat_1").update({
+      title: "Explain Banker's Algorithm",
+      lastMessagePreview: "Here is an example with 3 processes.",
+      messageCount: 4,
+      messagesJson: '[{"id":"m1","sender":"user","text":"Explain Banker\'s Algorithm","isError":false,"timestamp":1700000000000}]',
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Immutable createdAt mutation must fail
+  await assertFails(
+    aliceDb.collection("colleges").doc("col_mit").collection("ai_chat_sessions").doc("chat_1").update({
+      createdAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Ghost field injection on create must fail
+  await assertFails(
+    aliceDb.collection("colleges").doc("col_mit").collection("ai_chat_sessions").doc("chat_ghost").set({
+      userId: ALICE_UID,
+      collegeId: "col_mit",
+      title: "Ghost chat",
+      messagesJson: "[]",
+      isAdmin: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Bob cannot read, list, update, or delete Alice's AI chat history even after unlocking col_mit
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  await assertFails(
+    bobDb.collection("colleges").doc("col_mit").collection("ai_chat_sessions").doc("chat_1").get()
+  );
+  await assertSucceeds(
+    bobDb.collection("users").doc(BOB_UID).collection("unlocked_colleges").doc("col_mit").set({
+      userId: BOB_UID,
+      collegeId: "col_mit",
+      collegeName: "MIT Campus",
+      accessCode: "MIT2026",
+      ownerId: ALICE_UID,
+      unlockedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    bobDb.collection("colleges").doc("col_mit").collection("ai_chat_sessions").doc("chat_1").get()
+  );
+  await assertFails(
+    bobDb.collection("colleges").doc("col_mit").collection("ai_chat_sessions").where("userId", "==", ALICE_UID).get()
+  );
+  await assertFails(
+    bobDb.collection("colleges").doc("col_mit").collection("ai_chat_sessions").doc("chat_1").delete()
+  );
+
+  // Scoped queries succeed for each user; unfiltered list fails
+  await assertSucceeds(
+    bobDb.collection("colleges").doc("col_mit").collection("ai_chat_sessions").where("userId", "==", BOB_UID).get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("colleges").doc("col_mit").collection("ai_chat_sessions").where("userId", "==", ALICE_UID).get()
+  );
+  await assertFails(
+    aliceDb.collection("colleges").doc("col_mit").collection("ai_chat_sessions").get()
+  );
+
+  // Alice can delete her own chat session
+  await assertSucceeds(
+    aliceDb.collection("colleges").doc("col_mit").collection("ai_chat_sessions").doc("chat_1").delete()
+  );
+});
+
+test("Discuss messages: owner can edit (with isEdited/editedAt) and delete own messages; peers cannot edit or delete", async () => {
+  const aliceDb = await setupCollegeForUser(ALICE_UID, "col_mit", "MIT Campus", "MIT2026");
+  const created = new Date(Date.now() - 5000);
+
+  await assertSucceeds(
+    aliceDb.collection("colleges").doc("col_mit").collection("discussion_messages").doc("msg_edit").set({
+      userId: ALICE_UID,
+      collegeId: "col_mit",
+      userName: "Alice",
+      channel: "CS201",
+      text: "Original message",
+      createdAt: created,
+    })
+  );
+
+  // Alice can edit her own message with isEdited + editedAt
+  await assertSucceeds(
+    aliceDb.collection("colleges").doc("col_mit").collection("discussion_messages").doc("msg_edit").update({
+      text: "Edited message text",
+      isEdited: true,
+      editedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Alice cannot change immutable createdAt or inject unknown field
+  await assertFails(
+    aliceDb.collection("colleges").doc("col_mit").collection("discussion_messages").doc("msg_edit").update({
+      text: "Tampered",
+      createdAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Bob unlocks col_mit, can read, but CANNOT edit or delete Alice's message
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  await assertSucceeds(
+    bobDb.collection("users").doc(BOB_UID).collection("unlocked_colleges").doc("col_mit").set({
+      userId: BOB_UID,
+      collegeId: "col_mit",
+      collegeName: "MIT Campus",
+      accessCode: "MIT2026",
+      ownerId: ALICE_UID,
+      unlockedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    bobDb.collection("colleges").doc("col_mit").collection("discussion_messages").doc("msg_edit").update({
+      text: "Bob hijack",
+      isEdited: true,
+      editedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    bobDb.collection("colleges").doc("col_mit").collection("discussion_messages").doc("msg_edit").delete()
+  );
+
+  // Alice can delete her own message
+  await assertSucceeds(
+    aliceDb.collection("colleges").doc("col_mit").collection("discussion_messages").doc("msg_edit").delete()
+  );
+});
+
+test("College edit & delete: owner can update collegeName and rotate accessCode, and delete college & code; non-owner denied", async () => {
+  const aliceDb = await setupCollegeForUser(ALICE_UID, "col_mit", "MIT Campus", "MIT2026");
+
+  // Bob unlocks MIT2026
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  await assertSucceeds(
+    bobDb.collection("users").doc(BOB_UID).collection("unlocked_colleges").doc("col_mit").set({
+      userId: BOB_UID,
+      collegeId: "col_mit",
+      collegeName: "MIT Campus",
+      accessCode: "MIT2026",
+      ownerId: ALICE_UID,
+      unlockedAt: new Date(Date.now() - 2000),
+    })
+  );
+
+  // Bob CANNOT edit college name/code or delete college or code
+  await assertFails(
+    bobDb.collection("colleges").doc("col_mit").update({
+      collegeName: "Hacked College",
+      accessCode: "HACK99",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(bobDb.collection("college_codes").doc("MIT2026").delete());
+  await assertFails(bobDb.collection("colleges").doc("col_mit").delete());
+
+  // Alice updates collegeName only first -> also updates college_codes/MIT2026 & unlocked_colleges
+  await assertSucceeds(
+    aliceDb.collection("colleges").doc("col_mit").update({
+      collegeName: "MIT Engineering Institute",
+      description: "CS & EE Department",
+      updatedAt: new Date(Date.now() - 1500),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("college_codes").doc("MIT2026").update({
+      collegeName: "MIT Engineering Institute",
+      description: "CS & EE Department",
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("unlocked_colleges").doc("col_mit").update({
+      collegeName: "MIT Engineering Institute",
+      description: "CS & EE Department",
+    })
+  );
+
+  // Alice rotates accessCode from MIT2026 -> MIT2027
+  await assertSucceeds(
+    aliceDb.collection("colleges").doc("col_mit").update({
+      collegeName: "MIT Engineering Institute",
+      accessCode: "MIT2027",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("college_codes").doc("MIT2027").set({
+      collegeId: "col_mit",
+      collegeName: "MIT Engineering Institute",
+      description: "CS & EE Department",
+      accessCode: "MIT2027",
+      ownerId: ALICE_UID,
+      ownerName: "Alice",
+      createdAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(aliceDb.collection("college_codes").doc("MIT2026").delete());
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("unlocked_colleges").doc("col_mit").update({
+      collegeName: "MIT Engineering Institute",
+      accessCode: "MIT2027",
+    })
+  );
+
+  // Bob CANNOT forge a mismatched code in unlocked_colleges
+  await assertFails(
+    bobDb.collection("users").doc(BOB_UID).collection("unlocked_colleges").doc("col_mit").update({
+      accessCode: "WRONG99",
+    })
+  );
+
+  // Alice deletes college code, college document, and her unlocked_colleges entry
+  await assertSucceeds(aliceDb.collection("college_codes").doc("MIT2027").delete());
+  await assertSucceeds(aliceDb.collection("colleges").doc("col_mit").delete());
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("unlocked_colleges").doc("col_mit").delete()
+  );
+});
+
+test("App update config: signed-in users can get latest_release; unauth, list, and all client writes denied", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().collection("app_config").doc("latest_release").set({
+      versionCode: 2,
+      versionName: "1.1.0",
+      releaseNotes: "Performance improvements",
+      releaseUrl: "https://play.google.com/store/apps/details?id=com.aistudio.univault.kzjqr",
+      isMandatory: false,
+    });
+  });
+
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  await assertFails(unauthDb.collection("app_config").doc("latest_release").get());
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  await assertSucceeds(aliceDb.collection("app_config").doc("latest_release").get());
+  await assertFails(aliceDb.collection("app_config").get());
+  await assertFails(
+    aliceDb.collection("app_config").doc("latest_release").update({
+      releaseUrl: "https://malicious.example.com",
+    })
+  );
+  await assertFails(aliceDb.collection("app_config").doc("latest_release").delete());
+});
+
+

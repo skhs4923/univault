@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Person
@@ -135,6 +136,8 @@ fun VaultScreen(
     var materialToView by remember { mutableStateOf<StudyMaterial?>(null) }
     var materialToDelete by remember { mutableStateOf<StudyMaterial?>(null) }
     var materialForFlashcards by remember { mutableStateOf<StudyMaterial?>(null) }
+    var materialForAttachmentViewer by remember { mutableStateOf<StudyMaterial?>(null) }
+    var deckToEditFromVaultReview by remember { mutableStateOf<com.example.data.model.FlashcardDeck?>(null) }
 
     // Distinct filter candidates
     val availableSemesters = remember(allMaterials) {
@@ -453,6 +456,9 @@ fun VaultScreen(
                             onOpenExternal = {
                                 viewModel.openMaterialFile(context, item)
                             },
+                            onPreviewFullScreen = {
+                                materialForAttachmentViewer = item
+                            },
                             onEdit = { materialToEdit = item },
                             onToggleShared = { viewModel.toggleShared(item) },
                             onDelete = { materialToDelete = item },
@@ -559,12 +565,33 @@ fun VaultScreen(
             onOpenExternal = {
                 viewModel.openMaterialFile(context, material)
             },
+            onPreviewFullScreen = {
+                materialToView = null
+                materialForAttachmentViewer = material
+            },
+            onEdit = if (effectiveIsOwner) {
+                {
+                    materialToView = null
+                    materialToEdit = material
+                }
+            } else null,
             onCreateFlashcards = if (flashcardViewModel != null && material.content.isNotBlank()) {
                 {
                     materialToView = null
                     materialForFlashcards = material
                 }
             } else null
+        )
+    }
+
+    materialForAttachmentViewer?.let { targetMaterial ->
+        FullScreenAttachmentViewerDialog(
+            material = targetMaterial,
+            repository = viewModel.repository,
+            isDownloading = downloadingMaterialId == targetMaterial.id,
+            onDownload = { viewModel.downloadMaterialFile(context, targetMaterial) },
+            onOpenExternal = { viewModel.openMaterialFile(context, targetMaterial) },
+            onDismiss = { materialForAttachmentViewer = null }
         )
     }
 
@@ -605,8 +632,29 @@ fun VaultScreen(
             onMarkMastered = { mastered -> flashcardViewModel.markCardMastered(mastered) },
             onRestart = { unmasteredOnly -> flashcardViewModel.restartSession(unmasteredOnly) },
             onResetProgress = { flashcardViewModel.resetDeckProgress() },
-            onAddCard = { front, back, hint -> flashcardViewModel.addCardToSessionDeck(front, back, hint) }
+            onAddCard = { front, back, hint -> flashcardViewModel.addCardToSessionDeck(front, back, hint) },
+            onEditDeck = { deck -> deckToEditFromVaultReview = deck }
         )
+    }
+
+    deckToEditFromVaultReview?.let { targetDeck ->
+        flashcardViewModel?.let { fcVm ->
+            FlashcardDeckEditorDialog(
+                existingDeck = targetDeck,
+                isSaving = isGeneratingFlashcards,
+                onDismiss = { deckToEditFromVaultReview = null },
+                onSave = { title, subject, code, cards ->
+                    fcVm.updateManualDeck(
+                        existingDeck = targetDeck,
+                        title = title,
+                        subject = subject,
+                        courseCode = code,
+                        cards = cards
+                    )
+                    deckToEditFromVaultReview = null
+                }
+            )
+        }
     }
 
     // Modal: Confirm Delete
@@ -662,6 +710,7 @@ fun MaterialItemCard(
     onView: () -> Unit,
     onDownload: () -> Unit,
     onOpenExternal: () -> Unit,
+    onPreviewFullScreen: (() -> Unit)? = null,
     onEdit: () -> Unit,
     onToggleShared: () -> Unit,
     onDelete: () -> Unit,
@@ -824,7 +873,13 @@ fun MaterialItemCard(
                             RoundedCornerShape(8.dp)
                         )
                         .clickable {
-                            if (isDownloaded) onOpenExternal() else if (!isDownloading) onDownload()
+                            if (onPreviewFullScreen != null && (hasLocalDocument || hasCloudFile)) {
+                                onPreviewFullScreen()
+                            } else if (isDownloaded) {
+                                onOpenExternal()
+                            } else if (!isDownloading) {
+                                onDownload()
+                            }
                         }
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -847,15 +902,32 @@ fun MaterialItemCard(
                         Text(
                             text = when {
                                 isDownloading -> "Downloading file... $sizeFormatted"
-                                isDownloaded -> "Downloaded • $sizeFormatted (Tap to Open)"
-                                hasLocalDocument -> "Ready to Download • $sizeFormatted"
-                                hasCloudFile -> "Cloud Synced • $sizeFormatted • Tap to Download"
+                                isDownloaded -> "Downloaded • $sizeFormatted • Tap for Full-Screen Preview"
+                                hasLocalDocument -> "Ready • $sizeFormatted • Tap for Full-Screen Preview"
+                                hasCloudFile -> "Cloud Synced • $sizeFormatted • Tap for Safe Preview"
                                 hasDriveUrl -> "Available via Google Drive • $sizeFormatted"
                                 else -> "Uploaded by ${material.userName.ifBlank { "peer" }} ($sizeFormatted)"
                             },
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp),
                             color = mediaInfo.color
                         )
+                    }
+
+                    // Full-screen safe preview button for synced/local files
+                    if (onPreviewFullScreen != null && (hasLocalDocument || hasCloudFile)) {
+                        IconButton(
+                            onClick = onPreviewFullScreen,
+                            modifier = Modifier
+                                .size(32.dp)
+                                .testTag("preview_file_button_${material.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Fullscreen,
+                                contentDescription = "Full-Screen Preview",
+                                tint = mediaInfo.color,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
 
                     // Action icon on attachment card: Download before download, Open after download
@@ -870,7 +942,7 @@ fun MaterialItemCard(
                     } else if (isDownloaded) {
                         IconButton(
                             onClick = onOpenExternal,
-                            modifier = Modifier.size(28.dp)
+                            modifier = Modifier.size(32.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.OpenInNew,
@@ -882,7 +954,7 @@ fun MaterialItemCard(
                     } else {
                         IconButton(
                             onClick = onDownload,
-                            modifier = Modifier.size(28.dp)
+                            modifier = Modifier.size(32.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Download,
@@ -1019,11 +1091,21 @@ fun MaterialItemCard(
 
                 // Owner actions: Edit all details, Rename & Delete (ONLY accessible by the uploader)
                 if (isOwner) {
-                    IconButton(onClick = onEdit, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Edit, contentDescription = "Edit Material", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                    IconButton(
+                        onClick = onEdit,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .testTag("edit_material_button_${material.id}")
+                    ) {
+                        Icon(Icons.Default.Edit, contentDescription = "Edit Material", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                     }
-                    IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Delete, contentDescription = "Delete Material", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .testTag("delete_material_button_${material.id}")
+                    ) {
+                        Icon(Icons.Default.Delete, contentDescription = "Delete Material", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -1543,11 +1625,27 @@ fun EditMaterialDialog(
             Button(
                 onClick = {
                     if (title.isNotBlank() && subject.isNotBlank() && courseCode.isNotBlank()) {
-                        val tags = tagsInput.split(",").map { it.trim() }.filter { it.isNotBlank() }
-                        onConfirm(title, subject, courseCode, semester, professor, selectedType, tags, content, driveUrl, isShared)
+                        val tags = tagsInput
+                            .split(",")
+                            .map { it.trim().take(50) }
+                            .filter { it.isNotBlank() }
+                            .take(20)
+                        onConfirm(
+                            title.trim().take(200),
+                            subject.trim().take(100),
+                            courseCode.trim().take(50),
+                            semester.trim().take(50),
+                            professor.trim().take(100),
+                            selectedType,
+                            tags,
+                            content,
+                            driveUrl.trim().take(1000),
+                            isShared
+                        )
                     }
                 },
-                enabled = title.isNotBlank() && subject.isNotBlank() && courseCode.isNotBlank()
+                enabled = title.isNotBlank() && subject.isNotBlank() && courseCode.isNotBlank(),
+                modifier = Modifier.testTag("save_edit_material_btn")
             ) {
                 Text("Save Changes")
             }
@@ -1567,6 +1665,8 @@ fun ViewMaterialDialog(
     onDismiss: () -> Unit,
     onDownload: () -> Unit,
     onOpenExternal: () -> Unit,
+    onPreviewFullScreen: (() -> Unit)? = null,
+    onEdit: (() -> Unit)? = null,
     onCreateFlashcards: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -1670,61 +1770,80 @@ fun ViewMaterialDialog(
                     }
                 }
 
-                // External App Open & Download Card
+                // Attachment Preview / External App Open & Download Card
                 if (hasFileAttached) {
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                if (isDownloaded) onOpenExternal() else if (!isDownloading) onDownload()
+                                if (onPreviewFullScreen != null && (hasLocalDocument || hasCloudFile)) {
+                                    onPreviewFullScreen()
+                                } else if (isDownloaded) {
+                                    onOpenExternal()
+                                } else if (!isDownloading) {
+                                    onDownload()
+                                }
                             },
                         colors = CardDefaults.cardColors(containerColor = mediaInfo.color.copy(alpha = 0.12f)),
                         shape = RoundedCornerShape(10.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = mediaInfo.icon,
-                                contentDescription = null,
-                                tint = mediaInfo.color,
-                                modifier = Modifier.size(28.dp)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = material.fileName.ifBlank { "Attached File" },
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = mediaInfo.icon,
+                                    contentDescription = null,
+                                    tint = mediaInfo.color,
+                                    modifier = Modifier.size(28.dp)
                                 )
-                                Text(
-                                    text = when {
-                                        isDownloading -> "Downloading file..."
-                                        isDownloaded -> "Downloaded • Tap to open in external app"
-                                        hasLocalDocument -> "Ready to Download • Tap Download"
-                                        hasCloudFile -> "Cloud Synced • Tap to download"
-                                        hasDriveUrl -> "Available via Google Drive"
-                                        else -> "Uploaded file by ${material.userName.ifBlank { "student" }}"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (isDownloading) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier
-                                        .padding(horizontal = 8.dp)
-                                        .size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = mediaInfo.color
-                                )
-                            } else if (isDownloaded) {
-                                IconButton(onClick = onOpenExternal) {
-                                    Icon(Icons.Default.OpenInNew, contentDescription = "Open", tint = mediaInfo.color)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = material.fileName.ifBlank { "Attached File" },
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                    Text(
+                                        text = when {
+                                            isDownloading -> "Downloading file..."
+                                            isDownloaded -> "Downloaded • Tap for Full-Screen Preview"
+                                            hasLocalDocument -> "Ready • Tap for Full-Screen Preview"
+                                            hasCloudFile -> "Cloud Synced • Tap for Safe Full-Screen Preview"
+                                            hasDriveUrl -> "Available via Google Drive"
+                                            else -> "Uploaded file by ${material.userName.ifBlank { "student" }}"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
-                            } else {
-                                IconButton(onClick = onDownload) {
-                                    Icon(Icons.Default.Download, contentDescription = "Download File", tint = mediaInfo.color)
+                                if (isDownloading) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier
+                                            .padding(horizontal = 8.dp)
+                                            .size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = mediaInfo.color
+                                    )
+                                } else if (isDownloaded) {
+                                    IconButton(onClick = onOpenExternal) {
+                                        Icon(Icons.Default.OpenInNew, contentDescription = "Open", tint = mediaInfo.color)
+                                    }
+                                } else {
+                                    IconButton(onClick = onDownload) {
+                                        Icon(Icons.Default.Download, contentDescription = "Download File", tint = mediaInfo.color)
+                                    }
+                                }
+                            }
+                            if (onPreviewFullScreen != null && (hasLocalDocument || hasCloudFile)) {
+                                OutlinedButton(
+                                    onClick = onPreviewFullScreen,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("view_material_preview_fullscreen_btn")
+                                ) {
+                                    Icon(Icons.Default.Fullscreen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Open Full-Screen Preview")
                                 }
                             }
                         }
@@ -1785,7 +1904,20 @@ fun ViewMaterialDialog(
             }
         },
         confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.horizontalScroll(rememberScrollState())
+            ) {
+                if (isOwner && onEdit != null) {
+                    OutlinedButton(
+                        onClick = onEdit,
+                        modifier = Modifier.testTag("view_material_edit_btn")
+                    ) {
+                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Edit")
+                    }
+                }
                 if (onCreateFlashcards != null && material.content.isNotBlank()) {
                     OutlinedButton(
                         onClick = onCreateFlashcards,

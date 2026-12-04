@@ -22,12 +22,14 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.Timer
@@ -74,6 +76,7 @@ import androidx.compose.material3.TabRow
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.ui.text.style.TextOverflow
+import com.example.data.model.FlashcardDeck
 import com.example.data.model.Quiz
 import com.example.data.model.QuizQuestion
 import com.example.data.model.ScheduleItem
@@ -83,6 +86,7 @@ import com.example.ui.viewmodel.AiTaskState
 import com.example.ui.viewmodel.AiTutorViewModel
 import com.example.ui.viewmodel.FlashcardViewModel
 import com.example.ui.viewmodel.QuizViewModel
+import com.example.util.QuizHistoryHelper
 import com.example.util.VaultMaterialAnalyzer
 
 @Composable
@@ -95,6 +99,8 @@ fun QuizScreen(
 ) {
     val activeQuizState by quizViewModel.activeQuizState.collectAsState()
     val quizzes by quizViewModel.quizzes.collectAsState()
+    val testResults by quizViewModel.testResults.collectAsState()
+    val isViewingHistory by quizViewModel.isViewingHistory.collectAsState()
     val isGenerating by quizViewModel.isGenerating.collectAsState()
     val statusMsg by quizViewModel.statusMessage.collectAsState()
     val perfMetrics by quizViewModel.performanceMetrics.collectAsState()
@@ -110,6 +116,7 @@ fun QuizScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     var showAiGenDialog by remember { mutableStateOf(false) }
     var selectedMistakeRecord by remember { mutableStateOf<StudentAnswerRecord?>(null) }
+    var deckToEditFromReview by remember { mutableStateOf<FlashcardDeck?>(null) }
 
     val sessionSnapshot = activeFlashcardSession
     if (sessionSnapshot != null) {
@@ -125,7 +132,8 @@ fun QuizScreen(
             onMarkMastered = { mastered -> flashcardViewModel.markCardMastered(mastered) },
             onRestart = { unmasteredOnly -> flashcardViewModel.restartSession(unmasteredOnly) },
             onResetProgress = { flashcardViewModel.resetDeckProgress() },
-            onAddCard = { front, back, hint -> flashcardViewModel.addCardToSessionDeck(front, back, hint) }
+            onAddCard = { front, back, hint -> flashcardViewModel.addCardToSessionDeck(front, back, hint) },
+            onEditDeck = { deck -> deckToEditFromReview = deck }
         )
     } else if (activeQuizState.quiz != null && !activeQuizState.isFinished) {
         // ACTIVE QUIZ RUNNER
@@ -146,6 +154,23 @@ fun QuizScreen(
             onExplainMistake = { record ->
                 selectedMistakeRecord = record
                 aiTutorViewModel.explainMistake(activeQuizState.evaluatedResult!!.subject, record)
+            }
+        )
+    } else if (isViewingHistory) {
+        QuizHistoryScreen(
+            quizzes = quizzes,
+            testResults = testResults,
+            onBack = { quizViewModel.closeQuizHistory() },
+            onStartOrRetakeQuiz = { quiz ->
+                quizViewModel.closeQuizHistory()
+                quizViewModel.startQuiz(quiz)
+            },
+            onReviewResult = { result ->
+                quizViewModel.openSavedResult(result)
+            },
+            onGenerateNewQuiz = {
+                quizViewModel.closeQuizHistory()
+                showAiGenDialog = true
             }
         )
     } else {
@@ -209,7 +234,25 @@ fun QuizScreen(
                     onOpenDeck = { deck, unmasteredOnly ->
                         flashcardViewModel.openDeck(deck, unmasteredOnly = unmasteredOnly)
                     },
-                    onDeleteDeck = { deck -> flashcardViewModel.deleteDeck(deck) }
+                    onDeleteDeck = { deck -> flashcardViewModel.deleteDeck(deck) },
+                    onCreateManualDeck = { title, subject, courseCode, cards ->
+                        flashcardViewModel.createManualDeck(
+                            title = title,
+                            subject = subject,
+                            courseCode = courseCode,
+                            cards = cards,
+                            openImmediately = false
+                        )
+                    },
+                    onUpdateDeck = { deck, title, subject, courseCode, cards ->
+                        flashcardViewModel.updateManualDeck(
+                            existingDeck = deck,
+                            title = title,
+                            subject = subject,
+                            courseCode = courseCode,
+                            cards = cards
+                        )
+                    }
                 )
             } else {
                 // QUIZZES LIST & CREATION HUB
@@ -273,6 +316,28 @@ fun QuizScreen(
                                 Text("Generate with AI", fontSize = 12.sp)
                             }
                         }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    OutlinedButton(
+                        onClick = { quizViewModel.openQuizHistory() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("open_quiz_history_btn"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.History,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Quiz History (${quizzes.size} generated • ${testResults.size} completed)",
+                            fontSize = 12.sp
+                        )
                     }
                 }
             }
@@ -382,8 +447,10 @@ fun QuizScreen(
                                         color = MaterialTheme.colorScheme.primary
                                     )
                                     Spacer(modifier = Modifier.height(6.dp))
+                                    val questionsLabel = if (quiz.questionsCount == 1) "question" else "questions"
+                                    val minsLabel = if (quiz.durationMinutes == 1) "min" else "mins"
                                     Text(
-                                        "Marking Scheme: +${quiz.positiveMarks} / -${quiz.negativeMarks} • ${quiz.questionsCount} Questions • ${quiz.durationMinutes} mins",
+                                        "Marking Scheme: +${quiz.positiveMarks} / -${quiz.negativeMarks} • ${quiz.questionsCount} $questionsLabel • ${quiz.durationMinutes} $minsLabel",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -406,6 +473,24 @@ fun QuizScreen(
         }
             }
         }
+    }
+
+    deckToEditFromReview?.let { targetDeck ->
+        FlashcardDeckEditorDialog(
+            existingDeck = targetDeck,
+            isSaving = isGeneratingDeck,
+            onDismiss = { deckToEditFromReview = null },
+            onSave = { title, subject, courseCode, cards ->
+                flashcardViewModel.updateManualDeck(
+                    existingDeck = targetDeck,
+                    title = title,
+                    subject = subject,
+                    courseCode = courseCode,
+                    cards = cards
+                )
+                deckToEditFromReview = null
+            }
+        )
     }
 
     // Modal: AI Mistake Explanation Sheet
@@ -519,6 +604,8 @@ fun ActiveQuizRunner(
     val quiz = state.quiz ?: return
     val currentQ = state.questions.getOrNull(state.currentQuestionIndex) ?: return
     val selectedOption = state.userAnswers[state.currentQuestionIndex] ?: -1
+
+    BackHandler(onBack = onExit)
 
     Column(
         modifier = Modifier
@@ -641,6 +728,8 @@ fun QuizResultView(
     onDone: () -> Unit,
     onExplainMistake: (StudentAnswerRecord) -> Unit
 ) {
+    BackHandler(onBack = onDone)
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -657,10 +746,19 @@ fun QuizResultView(
                 modifier = Modifier.padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text("Test Report & Performance", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                Text(
+                    text = result.quizTitle.ifBlank { "Test Report & Performance" },
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+                Text(
+                    text = "Completed ${QuizHistoryHelper.formatDateTime(result.createdAt?.toDate()?.time)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
+                )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    "${result.score.toInt()} / ${result.totalMarks.toInt()}",
+                    QuizHistoryHelper.formatScorePair(result.score, result.totalMarks),
                     style = MaterialTheme.typography.displayMedium.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.primary
                 )

@@ -55,6 +55,9 @@ class QuizViewModel(
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
+    private val _isViewingHistory = MutableStateFlow(false)
+    val isViewingHistory: StateFlow<Boolean> = _isViewingHistory.asStateFlow()
+
     val quizzes: StateFlow<List<Quiz>> = quizRepository.observeQuizzes()
         .map { list -> list.sortedByDescending { it.createdAt?.toDate()?.time ?: Long.MAX_VALUE } }
         .stateIn(
@@ -204,6 +207,27 @@ class QuizViewModel(
                 _statusMessage.value = "Result calculated, cloud sync notice: ${e.localizedMessage}"
             }
         }
+    }
+
+    fun openQuizHistory() {
+        _isViewingHistory.value = true
+    }
+
+    fun closeQuizHistory() {
+        _isViewingHistory.value = false
+    }
+
+    fun openSavedResult(result: TestResult) {
+        val parsedRecords = StudentAnswerRecord.parseList(result.answersJson)
+        _activeQuizState.value = ActiveQuizState(
+            quiz = null,
+            questions = emptyList(),
+            currentQuestionIndex = 0,
+            userAnswers = emptyMap(),
+            isFinished = true,
+            evaluatedResult = result,
+            answerRecords = parsedRecords
+        )
     }
 
     fun exitQuiz() {

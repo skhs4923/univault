@@ -111,7 +111,8 @@ class FlashcardViewModel(
                 val persistedDeck = newDeck.copy(id = createdId)
 
                 _isStatusError.value = false
-                _statusMessage.value = "Created \"$finalTitle\" with ${cards.size} flashcards!"
+                val cardsLabel = if (cards.size == 1) "flashcard" else "flashcards"
+                _statusMessage.value = "Created \"$finalTitle\" with ${cards.size} $cardsLabel!"
                 if (openImmediately) {
                     startSession(persistedDeck, cards, unmasteredOnly = false)
                 }
@@ -120,6 +121,129 @@ class FlashcardViewModel(
             } catch (e: Exception) {
                 _isStatusError.value = true
                 _statusMessage.value = "Flashcard generation failed: ${e.localizedMessage ?: "Please try again."}"
+            } finally {
+                _isGenerating.value = false
+            }
+        }
+    }
+
+    fun createManualDeck(
+        title: String,
+        subject: String,
+        courseCode: String,
+        cards: List<FlashcardItem>,
+        openImmediately: Boolean = false
+    ) {
+        val cleanTitle = title.trim().take(200)
+        val safeSubject = subject.trim().ifBlank { "General Studies" }.take(100)
+        val safeCode = courseCode.trim().uppercase().ifBlank { "GEN" }.take(50)
+        val sanitizedCards = sanitizeCardsForDeck(cards, safeSubject)
+
+        if (cleanTitle.isBlank()) {
+            _isStatusError.value = true
+            _statusMessage.value = "Please enter a deck title."
+            return
+        }
+        if (sanitizedCards.isEmpty()) {
+            _isStatusError.value = true
+            _statusMessage.value = "Add at least one flashcard with both a front and back."
+            return
+        }
+
+        viewModelScope.launch {
+            _isGenerating.value = true
+            _isStatusError.value = false
+            try {
+                val newDeck = FlashcardDeck(
+                    title = cleanTitle,
+                    subject = safeSubject,
+                    courseCode = safeCode,
+                    sourceNoteId = "",
+                    sourceNoteTitle = "",
+                    sourceExcerpt = "",
+                    cardsCount = sanitizedCards.size,
+                    masteredCount = sanitizedCards.count { it.isMastered },
+                    cardsJson = FlashcardItem.serializeList(sanitizedCards)
+                )
+                val createdId = repository.createDeck(newDeck)
+                val persistedDeck = newDeck.copy(id = createdId)
+                val cardsLabel = if (sanitizedCards.size == 1) "flashcard" else "flashcards"
+                _isStatusError.value = false
+                _statusMessage.value = "Created \"$cleanTitle\" with ${sanitizedCards.size} $cardsLabel!"
+                if (openImmediately) {
+                    startSession(persistedDeck, sanitizedCards, unmasteredOnly = false)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _isStatusError.value = true
+                _statusMessage.value = "Could not create deck: ${e.localizedMessage ?: "Please try again."}"
+            } finally {
+                _isGenerating.value = false
+            }
+        }
+    }
+
+    fun updateManualDeck(
+        existingDeck: FlashcardDeck,
+        title: String,
+        subject: String,
+        courseCode: String,
+        cards: List<FlashcardItem>
+    ) {
+        val cleanTitle = title.trim().take(200)
+        val safeSubject = subject.trim().ifBlank { "General Studies" }.take(100)
+        val safeCode = courseCode.trim().uppercase().ifBlank { "GEN" }.take(50)
+        val sanitizedCards = sanitizeCardsForDeck(cards, safeSubject)
+
+        if (existingDeck.id.isBlank()) {
+            _isStatusError.value = true
+            _statusMessage.value = "Unable to update deck: missing deck ID."
+            return
+        }
+        if (cleanTitle.isBlank()) {
+            _isStatusError.value = true
+            _statusMessage.value = "Please enter a deck title."
+            return
+        }
+        if (sanitizedCards.isEmpty()) {
+            _isStatusError.value = true
+            _statusMessage.value = "A deck must contain at least one complete flashcard."
+            return
+        }
+
+        viewModelScope.launch {
+            _isGenerating.value = true
+            _isStatusError.value = false
+            try {
+                val updatedDeck = existingDeck.copy(
+                    title = cleanTitle,
+                    subject = safeSubject,
+                    courseCode = safeCode,
+                    cardsCount = sanitizedCards.size,
+                    masteredCount = sanitizedCards.count { it.isMastered },
+                    cardsJson = FlashcardItem.serializeList(sanitizedCards)
+                )
+                repository.updateDeck(updatedDeck)
+
+                // Keep active study session synchronized if this deck is currently open
+                val currentSession = _activeSession.value
+                if (currentSession != null && currentSession.deck.id == updatedDeck.id) {
+                    startSession(
+                        deck = updatedDeck,
+                        cards = sanitizedCards,
+                        unmasteredOnly = currentSession.unmasteredOnly
+                    )
+                }
+
+                val cardsLabel = if (sanitizedCards.size == 1) "card" else "cards"
+                _isStatusError.value = false
+                _statusMessage.value = "Updated \"$cleanTitle\" (${sanitizedCards.size} $cardsLabel)."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _isStatusError.value = true
+                _statusMessage.value = "Could not update deck: ${e.localizedMessage ?: "Please try again."}"
             } finally {
                 _isGenerating.value = false
             }
@@ -379,6 +503,24 @@ class FlashcardViewModel(
     }
 
     companion object {
+        fun sanitizeCardsForDeck(cards: List<FlashcardItem>, defaultTopic: String): List<FlashcardItem> {
+            return cards.mapNotNull { raw ->
+                val front = raw.front.trim()
+                val back = raw.back.trim()
+                if (front.isBlank() || back.isBlank()) {
+                    null
+                } else {
+                    raw.copy(
+                        id = raw.id.trim().ifBlank { "fc_${UUID.randomUUID().toString().take(10)}" },
+                        front = front,
+                        back = back,
+                        hint = raw.hint.trim(),
+                        topic = raw.topic.trim().ifBlank { defaultTopic }
+                    )
+                }
+            }
+        }
+
         /**
          * Splits raw study note text into clean, selectable paragraphs/sections so users
          * can cherry-pick exact paragraphs or bullets without manual copy-paste if preferred.

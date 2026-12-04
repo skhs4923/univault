@@ -35,18 +35,23 @@ import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -91,6 +96,8 @@ fun CollegeHubScreen(
 
     var codeInput by remember { mutableStateOf("") }
     var showCreateDialog by remember { mutableStateOf(false) }
+    var collegeToEdit by remember { mutableStateOf<UnlockedCollege?>(null) }
+    var collegeToDelete by remember { mutableStateOf<UnlockedCollege?>(null) }
     var collegeToLock by remember { mutableStateOf<UnlockedCollege?>(null) }
 
     Box(
@@ -408,6 +415,14 @@ fun CollegeHubScreen(
                                 Toast.makeText(context, shareText, Toast.LENGTH_LONG).show()
                             }
                         },
+                        onEdit = {
+                            viewModel.clearMessages()
+                            collegeToEdit = college
+                        },
+                        onDelete = {
+                            viewModel.clearMessages()
+                            collegeToDelete = college
+                        },
                         onLock = { collegeToLock = college }
                     )
                 }
@@ -431,6 +446,61 @@ fun CollegeHubScreen(
                 ) { created ->
                     showCreateDialog = false
                     viewModel.selectCollege(created)
+                }
+            }
+        )
+    }
+
+    collegeToEdit?.let { target ->
+        EditCollegeDialog(
+            college = target,
+            isLoading = isLoading,
+            onDismiss = { collegeToEdit = null },
+            onConfirm = { newName, newCode, newDesc ->
+                viewModel.updateCollege(
+                    college = target,
+                    newName = newName,
+                    newRawCode = newCode,
+                    newDescription = newDesc
+                ) {
+                    collegeToEdit = null
+                }
+            }
+        )
+    }
+
+    collegeToDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { if (!isLoading) collegeToDelete = null },
+            title = { Text("Delete College & Access Code?") },
+            text = {
+                Text(
+                    "This will permanently delete \"${target.collegeName}\" and revoke its special access code (${target.accessCode}). The code will immediately stop working and the college card will be removed."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteCollege(target) {
+                            collegeToDelete = null
+                        }
+                    },
+                    enabled = !isLoading,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_college_button")
+                ) {
+                    Text(if (isLoading) "Deleting..." else "Delete College & Code")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { collegeToDelete = null },
+                    enabled = !isLoading
+                ) {
+                    Text("Cancel")
                 }
             }
         )
@@ -470,6 +540,8 @@ private fun CollegeCardItem(
     isOwner: Boolean,
     onOpen: () -> Unit,
     onShareCode: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
     onLock: () -> Unit
 ) {
     Card(
@@ -626,6 +698,52 @@ private fun CollegeCardItem(
                     }
                 }
             }
+
+            if (isOwner) {
+                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onEdit,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("edit_college_${college.collegeId}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Edit Name & Code", fontSize = 12.sp, maxLines = 1)
+                    }
+
+                    OutlinedButton(
+                        onClick = onDelete,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error
+                        ),
+                        modifier = Modifier.testTag("delete_college_${college.collegeId}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteOutline,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Delete", fontSize = 12.sp, maxLines = 1)
+                    }
+                }
+            }
         }
     }
 }
@@ -706,6 +824,120 @@ private fun CreateCollegeDialog(
                 modifier = Modifier.testTag("confirm_create_college_button")
             ) {
                 Text(if (isLoading) "Creating..." else "Create & Enter")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !isLoading) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+private fun EditCollegeDialog(
+    college: UnlockedCollege,
+    isLoading: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (collegeName: String, code: String, description: String) -> Unit
+) {
+    var collegeName by remember(college.collegeId) { mutableStateOf(college.collegeName) }
+    var accessCode by remember(college.collegeId) { mutableStateOf(college.accessCode) }
+    var description by remember(college.collegeId) { mutableStateOf(college.description) }
+
+    val normalizedPreview = CollegeRepository.normalizeAccessCode(accessCode)
+    val isCodeValid = CollegeRepository.isValidCodeFormat(normalizedPreview)
+    val isNameValid = collegeName.trim().length in 2..120
+    val codeChanged = normalizedPreview != CollegeRepository.normalizeAccessCode(college.accessCode)
+    val hasChanges = collegeName.trim() != college.collegeName.trim() ||
+        codeChanged ||
+        description.trim() != college.description.trim()
+
+    AlertDialog(
+        onDismissRequest = { if (!isLoading) onDismiss() },
+        title = {
+            Text(
+                text = "Edit College Name & Code",
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Update the college display name or replace its special access code.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                OutlinedTextField(
+                    value = collegeName,
+                    onValueChange = { collegeName = it },
+                    label = { Text("College Name *") },
+                    singleLine = true,
+                    isError = collegeName.isNotBlank() && !isNameValid,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_college_name_input")
+                )
+
+                OutlinedTextField(
+                    value = accessCode,
+                    onValueChange = { accessCode = it.uppercase() },
+                    label = { Text("Special Access Code *") },
+                    trailingIcon = {
+                        if (accessCode.isNotEmpty()) {
+                            IconButton(onClick = { accessCode = "" }) {
+                                Icon(Icons.Default.Clear, contentDescription = "Clear access code")
+                            }
+                        }
+                    },
+                    supportingText = {
+                        Text(
+                            if (codeChanged && isCodeValid) {
+                                "Old code (${college.accessCode}) will be replaced by $normalizedPreview."
+                            } else {
+                                "4–32 characters (letters, numbers, '-' or '_')"
+                            }
+                        )
+                    },
+                    isError = accessCode.isNotBlank() && !isCodeValid,
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_college_code_input")
+                )
+
+                TextButton(
+                    onClick = {
+                        accessCode = CollegeRepository.generateSuggestedAccessCode(collegeName.ifBlank { college.collegeName })
+                    },
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                    modifier = Modifier.testTag("generate_new_college_code_btn")
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Generate New Access Code", fontSize = 12.sp)
+                }
+
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("Department / Campus Info (Optional)") },
+                    maxLines = 2,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_college_desc_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(collegeName, normalizedPreview, description) },
+                enabled = isNameValid && isCodeValid && hasChanges && !isLoading,
+                modifier = Modifier.testTag("confirm_edit_college_button")
+            ) {
+                Text(if (isLoading) "Saving..." else "Save Changes")
             }
         },
         dismissButton = {

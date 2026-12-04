@@ -222,6 +222,179 @@ class CollegeRepository(private val db: FirebaseFirestore) {
         )
     }
 
+    suspend fun updateCollege(
+        college: UnlockedCollege,
+        newCollegeName: String,
+        newRawCode: String,
+        newDescription: String
+    ): UnlockedCollege {
+        val uid = requireUserId()
+        require(college.ownerId == uid) {
+            "Only the college creator can edit the college name or access code."
+        }
+        val trimmedName = newCollegeName.trim()
+        val trimmedDesc = newDescription.trim().take(300)
+        val normalizedNewCode = normalizeAccessCode(newRawCode)
+        val normalizedOldCode = normalizeAccessCode(college.accessCode)
+
+        require(trimmedName.length in 2..120) {
+            "College name must be between 2 and 120 characters."
+        }
+        require(isValidCodeFormat(normalizedNewCode)) {
+            "Special code must be 4-32 characters (letters, numbers, '-' or '_')."
+        }
+
+        val codeChanged = normalizedNewCode != normalizedOldCode
+        val newCodeRef = db.collection("college_codes").document(normalizedNewCode)
+
+        if (codeChanged) {
+            val existingNewCode = try {
+                newCodeRef.get().await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.GET, newCodeRef.path)
+                throw e
+            }
+            if (existingNewCode.exists() && existingNewCode.getString("collegeId") != college.collegeId) {
+                throw IllegalStateException(
+                    "Special code \"$normalizedNewCode\" is already in use by another college. Choose a different code."
+                )
+            }
+        }
+
+        val ownerName = college.ownerName.ifBlank {
+            auth.currentUser?.displayName?.takeIf { it.isNotBlank() } ?: "Student"
+        }
+        val collegeRef = db.collection("colleges").document(college.collegeId)
+        val unlockedRef = db.collection("users")
+            .document(uid)
+            .collection("unlocked_colleges")
+            .document(college.collegeId)
+
+        try {
+            // 1. Update authoritative college workspace document first so rules verifying accessCode match
+            collegeRef.update(
+                mapOf(
+                    "collegeName" to trimmedName,
+                    "description" to trimmedDesc,
+                    "accessCode" to normalizedNewCode,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            // 2. Sync college_codes lookup index (rotate document if code changed, otherwise update metadata)
+            if (codeChanged) {
+                val newCodePayload = mapOf<String, Any?>(
+                    "collegeId" to college.collegeId,
+                    "collegeName" to trimmedName,
+                    "description" to trimmedDesc,
+                    "accessCode" to normalizedNewCode,
+                    "ownerId" to uid,
+                    "ownerName" to ownerName,
+                    "createdAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }
+                newCodeRef.set(newCodePayload).await()
+
+                if (normalizedOldCode.isNotBlank()) {
+                    try {
+                        db.collection("college_codes").document(normalizedOldCode).delete().await()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Old code document may already be removed
+                    }
+                }
+            } else if (normalizedOldCode.isNotBlank()) {
+                val oldCodeRef = db.collection("college_codes").document(normalizedOldCode)
+                try {
+                    oldCodeRef.update(
+                        mapOf(
+                            "collegeName" to trimmedName,
+                            "description" to trimmedDesc
+                        )
+                    ).await()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Recreate index entry if it was missing
+                    oldCodeRef.set(
+                        mapOf(
+                            "collegeId" to college.collegeId,
+                            "collegeName" to trimmedName,
+                            "description" to trimmedDesc,
+                            "accessCode" to normalizedOldCode,
+                            "ownerId" to uid,
+                            "ownerName" to ownerName,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+
+            // 3. Update owner's unlocked college card
+            unlockedRef.update(
+                mapOf(
+                    "collegeName" to trimmedName,
+                    "description" to trimmedDesc,
+                    "accessCode" to normalizedNewCode
+                )
+            ).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, collegeRef.path)
+            throw e
+        }
+
+        return college.copy(
+            collegeName = trimmedName,
+            description = trimmedDesc,
+            accessCode = normalizedNewCode,
+            ownerName = ownerName
+        )
+    }
+
+    suspend fun deleteCollege(college: UnlockedCollege) {
+        val uid = requireUserId()
+        require(college.ownerId == uid) {
+            "Only the college creator can delete this college and its access code."
+        }
+        val normalizedCode = normalizeAccessCode(college.accessCode)
+        val collegeRef = db.collection("colleges").document(college.collegeId)
+        val unlockedRef = db.collection("users")
+            .document(uid)
+            .collection("unlocked_colleges")
+            .document(college.collegeId)
+
+        try {
+            if (normalizedCode.isNotBlank()) {
+                try {
+                    db.collection("college_codes").document(normalizedCode).delete().await()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Ignore if code doc was already removed
+                }
+            }
+
+            try {
+                collegeRef.delete().await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: FirebaseFirestoreException) {
+                if (e.code != FirebaseFirestoreException.Code.NOT_FOUND) throw e
+            }
+
+            unlockedRef.delete().await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, collegeRef.path)
+            throw e
+        }
+    }
+
     suspend fun lockCollegeForUser(collegeId: String) {
         val uid = requireUserId()
         val ref = db.collection("users")
@@ -247,6 +420,16 @@ class CollegeRepository(private val db: FirebaseFirestore) {
 
         fun isValidCodeFormat(normalizedCode: String): Boolean {
             return CODE_REGEX.matches(normalizedCode)
+        }
+
+        fun generateSuggestedAccessCode(collegeName: String, suffixNumber: Int = (1000..9999).random()): String {
+            val prefix = collegeName
+                .uppercase()
+                .replace(Regex("[^A-Z0-9]"), "")
+                .take(4)
+                .ifBlank { "UNI" }
+            val safeSuffix = suffixNumber.coerceIn(1000, 9999)
+            return "$prefix$safeSuffix"
         }
     }
 }

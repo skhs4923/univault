@@ -2,15 +2,20 @@ package com.example.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.model.AiChatSession
 import com.example.data.model.StudentAnswerRecord
+import com.example.data.repository.AiChatHistoryRepository
 import com.example.data.repository.AiTutorRepository
 import com.example.util.WorkspaceAnalysisSnapshot
 import com.example.util.WorkspaceContextBuilder
 import com.example.util.WorkspaceFocusMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.UUID
 
@@ -30,7 +35,8 @@ sealed interface AiTaskState {
 }
 
 class AiTutorViewModel(
-    private val aiRepository: AiTutorRepository
+    private val aiRepository: AiTutorRepository,
+    private val chatHistoryRepository: AiChatHistoryRepository? = null
 ) : ViewModel() {
 
     private fun welcomeMessage() = ChatMessage(
@@ -43,6 +49,36 @@ class AiTutorViewModel(
 
     private val _isStreaming = MutableStateFlow(false)
     val isStreaming: StateFlow<Boolean> = _isStreaming.asStateFlow()
+
+    private val _activeSessionId = MutableStateFlow<String?>(null)
+    val activeSessionId: StateFlow<String?> = _activeSessionId.asStateFlow()
+
+    private val _activeSessionTitle = MutableStateFlow<String?>(null)
+    val activeSessionTitle: StateFlow<String?> = _activeSessionTitle.asStateFlow()
+
+    private val _isViewingHistory = MutableStateFlow(false)
+    val isViewingHistory: StateFlow<Boolean> = _isViewingHistory.asStateFlow()
+
+    private val _isSavingSession = MutableStateFlow(false)
+    val isSavingSession: StateFlow<Boolean> = _isSavingSession.asStateFlow()
+
+    private val _historyNotice = MutableStateFlow<String?>(null)
+    val historyNotice: StateFlow<String?> = _historyNotice.asStateFlow()
+
+    val chatHistory: StateFlow<List<AiChatSession>> =
+        chatHistoryRepository
+            ?.observeSessions()
+            ?.catch { error ->
+                if (error is CancellationException) throw error
+                _historyNotice.value = "Unable to sync AI chat history right now."
+                emit(emptyList())
+            }
+            ?.stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = emptyList()
+            )
+            ?: MutableStateFlow<List<AiChatSession>>(emptyList()).asStateFlow()
 
     private val _assignmentFeedback = MutableStateFlow<AiTaskState>(AiTaskState.Idle)
     val assignmentFeedback: StateFlow<AiTaskState> = _assignmentFeedback.asStateFlow()
@@ -65,6 +101,53 @@ class AiTutorViewModel(
 
     fun setUseWorkspaceContext(enabled: Boolean) {
         _useWorkspaceContext.value = enabled
+    }
+
+    fun openHistory() {
+        _isViewingHistory.value = true
+    }
+
+    fun closeHistory() {
+        _isViewingHistory.value = false
+    }
+
+    fun clearHistoryNotice() {
+        _historyNotice.value = null
+    }
+
+    fun openSession(session: AiChatSession) {
+        if (_isStreaming.value) return
+        val restored = AiChatSession.parseMessages(session.messagesJson)
+        _messages.value = listOf(welcomeMessage()) + restored
+        _activeSessionId.value = session.id.ifBlank { null }
+        _activeSessionTitle.value = session.title.ifBlank { AiChatSession.DEFAULT_TITLE }
+        _isViewingHistory.value = false
+    }
+
+    fun startNewChat() {
+        if (_isStreaming.value) return
+        _activeSessionId.value = null
+        _activeSessionTitle.value = null
+        _messages.value = listOf(welcomeMessage())
+        _isViewingHistory.value = false
+    }
+
+    fun deleteSession(sessionId: String) {
+        if (sessionId.isBlank()) return
+        val repo = chatHistoryRepository ?: return
+        viewModelScope.launch {
+            val result = repo.deleteSession(sessionId)
+            result.onSuccess {
+                if (_activeSessionId.value == sessionId) {
+                    _activeSessionId.value = null
+                    _activeSessionTitle.value = null
+                    _messages.value = listOf(welcomeMessage())
+                }
+                _historyNotice.value = "Chat deleted from history."
+            }.onFailure {
+                _historyNotice.value = "Could not delete chat right now. Please try again."
+            }
+        }
     }
 
     fun sendMessage(userText: String) {
@@ -90,6 +173,7 @@ class AiTutorViewModel(
         _isStreaming.value = true
 
         viewModelScope.launch {
+            var shouldPersist = false
             try {
                 aiRepository.streamChatResponse(
                     prompt = trimmed,
@@ -102,6 +186,7 @@ class AiTutorViewModel(
                         }
                     }
                 }
+                shouldPersist = true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -117,9 +202,62 @@ class AiTutorViewModel(
                         msg
                     }
                 }
+                shouldPersist = true
             } finally {
                 _isStreaming.value = false
             }
+
+            if (shouldPersist) {
+                persistCurrentConversation()
+            }
+        }
+    }
+
+    private suspend fun persistCurrentConversation() {
+        val repo = chatHistoryRepository ?: return
+        val conversationMessages = AiChatSession.sanitizeForPersistence(_messages.value.drop(1))
+        if (conversationMessages.none { it.sender == "user" }) return
+
+        val title = AiChatSession.deriveTitle(conversationMessages, _activeSessionTitle.value)
+        val preview = AiChatSession.derivePreview(conversationMessages)
+        val serialized = AiChatSession.serializeMessages(conversationMessages)
+        val existingId = _activeSessionId.value
+
+        _isSavingSession.value = true
+        try {
+            if (existingId.isNullOrBlank()) {
+                val newSession = AiChatSession(
+                    title = title,
+                    lastMessagePreview = preview,
+                    messageCount = conversationMessages.size,
+                    messagesJson = serialized
+                )
+                repo.createSession(newSession)
+                    .onSuccess { createdId ->
+                        _activeSessionId.value = createdId
+                        _activeSessionTitle.value = title
+                    }
+                    .onFailure {
+                        _historyNotice.value = "Could not save this chat to history."
+                    }
+            } else {
+                val updatedSession = AiChatSession(
+                    id = existingId,
+                    title = title,
+                    lastMessagePreview = preview,
+                    messageCount = conversationMessages.size,
+                    messagesJson = serialized
+                )
+                repo.updateSession(updatedSession)
+                    .onSuccess {
+                        _activeSessionTitle.value = title
+                    }
+                    .onFailure {
+                        _historyNotice.value = "Could not update saved chat history."
+                    }
+            }
+        } finally {
+            _isSavingSession.value = false
         }
     }
 
@@ -172,8 +310,7 @@ class AiTutorViewModel(
     }
 
     fun clearChat() {
-        if (_isStreaming.value) return
-        _messages.value = listOf(welcomeMessage())
+        startNewChat()
     }
 
     fun submitAssignmentForReview(title: String, course: String, content: String) {

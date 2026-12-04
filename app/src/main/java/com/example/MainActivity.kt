@@ -5,15 +5,24 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.isSystemInDarkTheme
+import android.widget.Toast
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
@@ -23,11 +32,18 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -38,6 +54,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -52,35 +69,46 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.model.UnlockedCollege
+import com.example.data.repository.AiChatHistoryRepository
 import com.example.data.repository.AiTutorRepository
+import com.example.data.repository.AppUpdateRepository
 import com.example.data.repository.CollegeRepository
 import com.example.data.repository.DiscussionRepository
 import com.example.data.repository.FlashcardRepository
+import com.example.data.repository.LocalTimetableRepository
 import com.example.data.repository.QuizRepository
 import com.example.data.repository.ScheduleRepository
 import com.example.data.repository.StudyMaterialRepository
 import com.example.ui.screens.AiTutorScreen
 import com.example.ui.screens.AnalyticsDashboardScreen
+import com.example.ui.screens.AppUpdateDialog
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CollegeHubScreen
 import com.example.ui.screens.DiscussionScreen
+import com.example.ui.screens.LocalTimetableFullScreen
 import com.example.ui.screens.QuizScreen
 import com.example.ui.screens.ScheduleScreen
+import com.example.ui.screens.StartupSplashScreen
 import com.example.ui.screens.VaultScreen
 import com.example.ui.theme.UniVaultTheme
 import com.example.ui.viewmodel.AiTutorViewModel
+import com.example.ui.viewmodel.AppUpdateViewModel
 import com.example.ui.viewmodel.AuthUiState
 import com.example.ui.viewmodel.AuthViewModel
 import com.example.ui.viewmodel.CollegeViewModel
 import com.example.ui.viewmodel.DiscussionViewModel
 import com.example.ui.viewmodel.FlashcardViewModel
+import com.example.ui.viewmodel.LocalTimetableViewModel
 import com.example.ui.viewmodel.QuizViewModel
 import com.example.ui.viewmodel.ScheduleViewModel
 import com.example.ui.viewmodel.StudyMaterialViewModel
@@ -88,6 +116,14 @@ import com.example.util.WorkspaceAnalysisSnapshot
 import com.example.util.configureAppCheck
 
 class MainActivity : ComponentActivity() {
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (!intent.getStringExtra("FIREBASE_APPCHECK_DEBUG_TOKEN").isNullOrBlank()) {
+            configureAppCheck(this, intent)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -99,6 +135,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val systemDark = isSystemInDarkTheme()
             var isDarkMode by remember { mutableStateOf(systemDark) }
+            var showStartupSplash by remember { mutableStateOf(true) }
 
             UniVaultTheme(darkTheme = isDarkMode) {
                 Surface(
@@ -108,31 +145,42 @@ class MainActivity : ComponentActivity() {
                     val authViewModel: AuthViewModel = viewModel()
                     val authState by authViewModel.uiState.collectAsState()
 
-                    when (val state = authState) {
-                        is AuthUiState.Authenticated -> {
-                            val uid = state.user.uid
-                            key(uid) {
-                                MainAppContent(
-                                    currentUserId = uid,
-                                    userName = state.user.displayName ?: "Student",
-                                    isDarkMode = isDarkMode,
-                                    onToggleDarkMode = { isDarkMode = !isDarkMode },
-                                    onSignOut = { authViewModel.signOut(this@MainActivity) }
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        when (val state = authState) {
+                            is AuthUiState.Authenticated -> {
+                                val uid = state.user.uid
+                                key(uid) {
+                                    MainAppContent(
+                                        currentUserId = uid,
+                                        userName = state.user.displayName ?: "Student",
+                                        isDarkMode = isDarkMode,
+                                        onToggleDarkMode = { isDarkMode = !isDarkMode },
+                                        onSignOut = { authViewModel.signOut(this@MainActivity) }
+                                    )
+                                }
+                            }
+                            is AuthUiState.Loading -> {
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator()
+                                }
+                            }
+                            else -> {
+                                AuthScreen(
+                                    authViewModel = authViewModel,
+                                    authState = state
                                 )
                             }
                         }
-                        is AuthUiState.Loading -> {
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                CircularProgressIndicator()
-                            }
-                        }
-                        else -> {
-                            AuthScreen(
-                                authViewModel = authViewModel,
-                                authState = state
+
+                        AnimatedVisibility(
+                            visible = showStartupSplash,
+                            exit = fadeOut(animationSpec = tween(durationMillis = 320))
+                        ) {
+                            StartupSplashScreen(
+                                onFinished = { showStartupSplash = false }
                             )
                         }
                     }
@@ -158,8 +206,26 @@ fun MainAppContent(
     val collegeViewModel = remember { CollegeViewModel(collegeRepo) }
     val selectedCollege by collegeViewModel.selectedCollege.collectAsState()
 
+    val appUpdateRepo = remember { AppUpdateRepository(context) }
+    val appUpdateViewModel = remember { AppUpdateViewModel(appUpdateRepo) }
+    val updateUiState by appUpdateViewModel.uiState.collectAsState()
+    var showUpdateDialog by remember { mutableStateOf(false) }
+
+    val localTimetableRepo = remember { LocalTimetableRepository(context) }
+    val localTimetableViewModel = remember { LocalTimetableViewModel(localTimetableRepo) }
+    var showStandaloneLocalTimetable by remember { mutableStateOf(false) }
+
+    LaunchedEffect(currentUserId) {
+        appUpdateViewModel.checkForUpdates(silent = true)
+    }
+
     val activeCollege = selectedCollege
-    if (activeCollege == null) {
+    if (showStandaloneLocalTimetable && activeCollege == null) {
+        LocalTimetableFullScreen(
+            viewModel = localTimetableViewModel,
+            onBack = { showStandaloneLocalTimetable = false }
+        )
+    } else if (activeCollege == null) {
         Scaffold(
             topBar = {
                 TopAppBar(
@@ -191,6 +257,36 @@ fun MainAppContent(
                         }
                     },
                     actions = {
+                        IconButton(
+                            onClick = { showStandaloneLocalTimetable = true },
+                            modifier = Modifier.testTag("hub_local_timetable_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CalendarMonth,
+                                contentDescription = "Open Local Weekly Timetable",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        IconButton(
+                            onClick = { showUpdateDialog = true },
+                            modifier = Modifier.testTag("app_update_button")
+                        ) {
+                            BadgedBox(
+                                badge = {
+                                    if (updateUiState.hasUpdateAvailable) {
+                                        Badge()
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.SystemUpdate,
+                                    contentDescription = "Check for App Updates",
+                                    tint = if (updateUiState.hasUpdateAvailable) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+
                         IconButton(
                             onClick = onToggleDarkMode,
                             modifier = Modifier.testTag("dark_mode_toggle_button")
@@ -237,11 +333,21 @@ fun MainAppContent(
                 college = activeCollege,
                 currentUserId = currentUserId,
                 isDarkMode = isDarkMode,
+                hasUpdateAvailable = updateUiState.hasUpdateAvailable,
+                localTimetableViewModel = localTimetableViewModel,
+                onOpenUpdates = { showUpdateDialog = true },
                 onToggleDarkMode = onToggleDarkMode,
                 onBackToColleges = { collegeViewModel.exitCollege() },
                 onSignOut = onSignOut
             )
         }
+    }
+
+    if (showUpdateDialog) {
+        AppUpdateDialog(
+            viewModel = appUpdateViewModel,
+            onDismiss = { showUpdateDialog = false }
+        )
     }
 }
 
@@ -251,6 +357,9 @@ fun CollegeWorkspaceContent(
     college: UnlockedCollege,
     currentUserId: String,
     isDarkMode: Boolean,
+    hasUpdateAvailable: Boolean,
+    localTimetableViewModel: LocalTimetableViewModel,
+    onOpenUpdates: () -> Unit,
     onToggleDarkMode: () -> Unit,
     onBackToColleges: () -> Unit,
     onSignOut: () -> Unit
@@ -268,6 +377,7 @@ fun CollegeWorkspaceContent(
     val quizRepo = remember(college.collegeId) { QuizRepository(context, college.collegeId) }
     val flashcardRepo = remember(college.collegeId) { FlashcardRepository(context, college.collegeId) }
     val discussionRepo = remember(college.collegeId) { DiscussionRepository(context, college.collegeId) }
+    val aiChatHistoryRepo = remember(college.collegeId) { AiChatHistoryRepository(context, college.collegeId) }
     val aiRepo = remember(college.collegeId) { AiTutorRepository() }
 
     // ViewModels
@@ -290,8 +400,14 @@ fun CollegeWorkspaceContent(
         )
     }
     val flashcardViewModel = remember(college.collegeId) { FlashcardViewModel(flashcardRepo, aiRepo) }
-    val discussionViewModel = remember(college.collegeId) { DiscussionViewModel(discussionRepo) }
-    val aiTutorViewModel = remember(college.collegeId) { AiTutorViewModel(aiRepo) }
+    val discussionViewModel = remember(college.collegeId) {
+        DiscussionViewModel(
+            repository = discussionRepo,
+            appContext = context.applicationContext,
+            collegeId = college.collegeId
+        )
+    }
+    val aiTutorViewModel = remember(college.collegeId) { AiTutorViewModel(aiRepo, aiChatHistoryRepo) }
 
     val allMaterials by materialViewModel.allMaterials.collectAsState()
     val allSchedules by scheduleViewModel.schedules.collectAsState()
@@ -337,8 +453,18 @@ fun CollegeWorkspaceContent(
         NavItem("Progress", Icons.Default.Assessment, "nav_progress")
     )
 
+    val clipboardManager = LocalClipboardManager.current
     var isSearchExpanded by remember { mutableStateOf(false) }
+    var showCollegeInfoDialog by remember { mutableStateOf(false) }
     val vaultFilterState by materialViewModel.filterState.collectAsState()
+
+    val copyJoinCode: () -> Unit = {
+        val code = college.accessCode.trim()
+        if (code.isNotBlank()) {
+            clipboardManager.setText(AnnotatedString(code))
+            Toast.makeText(context, "Join code \"$code\" copied to clipboard", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -379,26 +505,76 @@ fun CollegeWorkspaceContent(
                                     }
                                 }
                             },
-                            shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(12.dp)
                         )
                     } else {
-                        Column {
-                            Text(
-                                text = college.collegeName,
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = MaterialTheme.colorScheme.primary
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "UniVault • ${navItems[selectedScreenIndex].label}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        Column(
+                            modifier = Modifier
+                                .clickable { showCollegeInfoDialog = true }
+                                .testTag("workspace_college_info_trigger")
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = college.collegeName,
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Icon(
+                                    imageVector = Icons.Default.Info,
+                                    contentDescription = "College workspace info",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = navItems[selectedScreenIndex].label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (college.accessCode.isNotBlank()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                        modifier = Modifier
+                                            .clickable { copyJoinCode() }
+                                            .testTag("workspace_copy_join_code_chip")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "Code: ${college.accessCode}",
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 10.sp
+                                                ),
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                maxLines = 1
+                                            )
+                                            Spacer(modifier = Modifier.width(3.dp))
+                                            Icon(
+                                                imageVector = Icons.Default.ContentCopy,
+                                                contentDescription = "Copy college join code",
+                                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.size(11.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 },
@@ -417,6 +593,25 @@ fun CollegeWorkspaceContent(
                             contentDescription = if (isSearchExpanded) "Close search" else "Search study materials",
                             tint = if (vaultFilterState.searchQuery.isNotBlank() || isSearchExpanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                         )
+                    }
+
+                    IconButton(
+                        onClick = onOpenUpdates,
+                        modifier = Modifier.testTag("workspace_app_update_button")
+                    ) {
+                        BadgedBox(
+                            badge = {
+                                if (hasUpdateAvailable) {
+                                    Badge()
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SystemUpdate,
+                                contentDescription = "Check for App Updates",
+                                tint = if (hasUpdateAvailable) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                     }
 
                     IconButton(
@@ -475,7 +670,8 @@ fun CollegeWorkspaceContent(
                     flashcardViewModel = flashcardViewModel
                 )
                 1 -> ScheduleScreen(
-                    viewModel = scheduleViewModel
+                    viewModel = scheduleViewModel,
+                    localTimetableViewModel = localTimetableViewModel
                 )
                 2 -> QuizScreen(
                     quizViewModel = quizViewModel,
@@ -494,9 +690,101 @@ fun CollegeWorkspaceContent(
                 5 -> AnalyticsDashboardScreen(
                     scheduleViewModel = scheduleViewModel,
                     quizViewModel = quizViewModel,
-                    materialViewModel = materialViewModel
+                    materialViewModel = materialViewModel,
+                    onOpenQuizHistory = {
+                        quizViewModel.openQuizHistory()
+                        selectedScreenIndex = 2
+                    }
                 )
             }
         }
+    }
+
+    if (showCollegeInfoDialog) {
+        AlertDialog(
+            onDismissRequest = { showCollegeInfoDialog = false },
+            title = {
+                Text(
+                    text = college.collegeName,
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (college.description.isNotBlank()) {
+                        Text(
+                            text = college.description,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (college.ownerName.isNotBlank()) {
+                        Text(
+                            text = "Created by ${college.ownerName}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (college.accessCode.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { copyJoinCode() }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "College Join Code",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = college.accessCode,
+                                        style = MaterialTheme.typography.titleLarge.copy(
+                                            fontWeight = FontWeight.ExtraBold,
+                                            letterSpacing = 1.5.sp
+                                        ),
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Default.ContentCopy,
+                                    contentDescription = "Copy join code",
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (college.accessCode.isNotBlank()) {
+                    Button(
+                        onClick = {
+                            copyJoinCode()
+                            showCollegeInfoDialog = false
+                        },
+                        modifier = Modifier.testTag("college_info_copy_code_btn")
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Copy Join Code")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCollegeInfoDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
     }
 }

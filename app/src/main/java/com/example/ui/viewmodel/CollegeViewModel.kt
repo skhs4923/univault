@@ -94,6 +94,62 @@ class CollegeViewModel(
         }
     }
 
+    fun updateCollege(
+        college: UnlockedCollege,
+        newName: String,
+        newRawCode: String,
+        newDescription: String,
+        onUpdated: (UnlockedCollege) -> Unit = {}
+    ) {
+        if (_isLoading.value) return
+        viewModelScope.launch {
+            _isLoading.value = true
+            _errorMessage.value = null
+            _statusMessage.value = null
+            try {
+                val updated = repository.updateCollege(
+                    college = college,
+                    newCollegeName = newName,
+                    newRawCode = newRawCode,
+                    newDescription = newDescription
+                )
+                if (_selectedCollege.value?.collegeId == updated.collegeId) {
+                    _selectedCollege.value = updated
+                }
+                _statusMessage.value = "Updated \"${updated.collegeName}\" (Code: ${updated.accessCode})."
+                onUpdated(updated)
+            } catch (e: Exception) {
+                _errorMessage.value = e.message ?: "Could not update college name or access code."
+            } finally {
+                _isLoading.value = false
+            }
+        }
+    }
+
+    fun deleteCollege(
+        college: UnlockedCollege,
+        onDeleted: () -> Unit = {}
+    ) {
+        if (_isLoading.value) return
+        viewModelScope.launch {
+            _isLoading.value = true
+            _errorMessage.value = null
+            _statusMessage.value = null
+            try {
+                repository.deleteCollege(college)
+                if (_selectedCollege.value?.collegeId == college.collegeId) {
+                    _selectedCollege.value = null
+                }
+                _statusMessage.value = "Deleted \"${college.collegeName}\" and its access code (${college.accessCode})."
+                onDeleted()
+            } catch (e: Exception) {
+                _errorMessage.value = e.message ?: "Could not delete college and access code."
+            } finally {
+                _isLoading.value = false
+            }
+        }
+    }
+
     fun lockCollege(college: UnlockedCollege) {
         viewModelScope.launch {
             try {

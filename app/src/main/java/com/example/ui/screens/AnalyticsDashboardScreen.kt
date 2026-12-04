@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.TrendingUp
@@ -55,13 +56,15 @@ import com.example.ui.viewmodel.StudyMaterialViewModel
 fun AnalyticsDashboardScreen(
     scheduleViewModel: ScheduleViewModel,
     quizViewModel: QuizViewModel,
-    materialViewModel: StudyMaterialViewModel
+    materialViewModel: StudyMaterialViewModel,
+    onOpenQuizHistory: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scheduleMetrics by scheduleViewModel.metrics.collectAsState()
     val perfMetrics by quizViewModel.performanceMetrics.collectAsState()
     val allMaterials by materialViewModel.allMaterials.collectAsState()
     val testResults by quizViewModel.testResults.collectAsState()
+    val quizzes by quizViewModel.quizzes.collectAsState()
 
     Column(
         modifier = Modifier
@@ -219,6 +222,20 @@ fun AnalyticsDashboardScreen(
                         Text("• $topic", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold), color = Color(0xFF991B1B))
                     }
                 }
+            }
+        }
+
+        if (onOpenQuizHistory != null) {
+            OutlinedButton(
+                onClick = onOpenQuizHistory,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("analytics_open_quiz_history_btn"),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("View Quiz History (${quizzes.size} generated • ${testResults.size} completed)")
             }
         }
 

@@ -190,6 +190,17 @@ fun AuthScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
             )
 
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = "created by SUHAS",
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.sp
+                ),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                modifier = Modifier.testTag("auth_created_by_text")
+            )
+
             Spacer(modifier = Modifier.height(24.dp))
         }
     }

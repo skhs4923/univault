@@ -2,4 +2,16 @@
     <string name="app_name">UniVault</string>
     <string name="notification_channel_class_reminders_name">Schedule Reminders</string>
     <string name="notification_channel_class_reminders_desc">Reminds you 15 minutes before upcoming classes, exams, and syllabus milestones</string>
+    <string name="local_timetable_title">Local Weekly Timetable</string>
+    <string name="local_timetable_tab_label">Local Weekly</string>
+    <string name="local_timetable_offline_badge">Saved locally on this device • Works offline</string>
+    <string name="local_timetable_empty_title">No local classes saved yet</string>
+    <string name="local_timetable_empty_day_title">No classes scheduled for %1$s</string>
+    <string name="local_timetable_empty_subtitle">Save your weekly classes directly on this device for instant offline access.</string>
+    <string name="local_timetable_add_class">Add Class</string>
+    <string name="local_timetable_edit_class">Edit Class</string>
+    <string name="local_timetable_all_week">All Week</string>
+    <string name="local_timetable_sync_to_cloud">Sync to Cloud</string>
+    <string name="local_timetable_syncing">Syncing…</string>
+    <string name="splash_created_by">created by SUHAS</string>
 </resources>

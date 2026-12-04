@@ -27,3 +27,10 @@ val CardBorderLight = Color(0xFFE2E8F0)
 val CardBorderDark = Color(0xFF334155)
 val SuccessGreen = Color(0xFF10B981)
 val ErrorRed = Color(0xFFEF4444)
+
+// Startup splash screen solid colors matching the UniVault gold-on-navy emblem
+val SplashNavyBackground = Color(0xFF13174B)
+val SplashGoldAccent = Color(0xFFF6C453)
+val SplashTextPrimary = Color(0xFFF8FAFC)
+val SplashTextMuted = Color(0xFFC7D2FE)
+

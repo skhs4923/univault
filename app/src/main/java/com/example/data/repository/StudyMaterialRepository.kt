@@ -145,38 +145,36 @@ class StudyMaterialRepository(
     }
 
     suspend fun updateMaterial(material: StudyMaterial) {
-        val uid = requireUserId()
+        requireUserId()
         require(material.id.isNotBlank()) { "Material ID required for update" }
-        requireNotNull(material.createdAt) { "CreatedAt must not be null" }
+
+        val sanitizedTags = material.tags
+            .map { it.trim().take(50) }
+            .filter { it.isNotBlank() }
+            .take(20)
+
+        val safeType = when (material.type) {
+            "LECTURE_NOTE", "QUESTION_PAPER", "QUESTION_BANK" -> material.type
+            else -> "LECTURE_NOTE"
+        }
 
         val docRef = materialsCollection().document(material.id)
-        val payload = mutableMapOf<String, Any?>(
-            "userId" to uid,
-            "collegeId" to collegeId,
-            "userName" to material.userName,
-            "title" to material.title.trim(),
-            "subject" to material.subject.trim(),
-            "courseCode" to material.courseCode.trim().uppercase(),
-            "semester" to material.semester.trim(),
-            "professor" to material.professor.trim(),
-            "type" to material.type,
-            "tags" to material.tags,
-            "content" to material.content,
-            "driveUrl" to material.driveUrl.trim(),
-            "fileName" to material.fileName.trim(),
-            "localPath" to material.localPath.trim(),
-            "fileSize" to material.fileSize,
-            "mimeType" to material.mimeType.trim(),
-            "fileBase64" to material.fileBase64,
-            "totalChunks" to material.totalChunks,
-            "hasChunks" to material.hasChunks,
+        val updates = mapOf<String, Any>(
+            "title" to material.title.trim().take(200),
+            "subject" to material.subject.trim().take(100),
+            "courseCode" to material.courseCode.trim().uppercase().take(50),
+            "semester" to material.semester.trim().take(50),
+            "professor" to material.professor.trim().take(100),
+            "type" to safeType,
+            "tags" to sanitizedTags,
+            "content" to material.content.take(200000),
+            "driveUrl" to material.driveUrl.trim().take(1000),
             "isShared" to material.isShared,
-            "createdAt" to material.createdAt,
             "updatedAt" to FieldValue.serverTimestamp()
-        ).filterValues { it != null }
+        )
 
         try {
-            docRef.set(payload).await()
+            docRef.update(updates).await()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
